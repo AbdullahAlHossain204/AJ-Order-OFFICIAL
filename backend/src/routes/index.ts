@@ -1,0 +1,9 @@
+import { Router } from "express";
+import orderRoutes from "./orderRoutes"; // আমাদের তৈরি করা রাউট
+
+const router = Router();
+
+// আমাদের নতুন অর্ডার রাউট যুক্ত করা হলো
+router.use("/orders", orderRoutes);
+
+export default router;

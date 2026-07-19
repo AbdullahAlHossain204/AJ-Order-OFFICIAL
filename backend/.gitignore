@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+*.log
+# Environment variables
+.env
+.env.local
+.env.production

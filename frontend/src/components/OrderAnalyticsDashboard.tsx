@@ -1,0 +1,847 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import toast, { Toaster } from "react-hot-toast";
+
+export interface Customer {
+  id: string;
+  name?: string | null;
+  phone?: string | null;
+}
+
+export interface Order {
+  id: string;
+  customerId?: string | null;
+  productName: string;
+  quantity: number;
+  totalPrice: number;
+  status: "PENDING" | "CONFIRMED" | "SHIPPED" | "DELIVERED" | "CANCELLED" | "UNCERTAIN" | "COMPLETED";
+  source: "FACEBOOK" | "WHATSAPP" | "WEBSITE" | "INSTAGRAM" | "MANUAL";
+  note?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer?: Customer;
+}
+
+export type FilterKey = "day" | "week" | "month";
+
+const FILTERS: { key: FilterKey; label: string }[] = [
+  { key: "day", label: "Today" },
+  { key: "week", label: "This Week" },
+  { key: "month", label: "This Month" },
+];
+
+const API_BASE = "http://localhost:4000/api/v1/orders";
+
+const getAuthToken = () => {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("token") || localStorage.getItem("accessToken");
+};
+
+function formatBDT(amount: number): string {
+  const n = Number(amount) || 0;
+  return `৳${n.toLocaleString("en-BD", { maximumFractionDigits: 2 })}`;
+}
+
+const STATUS_STYLES: Record<string, string> = {
+  PENDING: "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200",
+  CONFIRMED: "bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200",
+  SHIPPED: "bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200",
+  DELIVERED: "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200",
+  CANCELLED: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
+  COMPLETED: "bg-emerald-100 text-emerald-800",
+  UNCERTAIN: "bg-gray-100 text-gray-700",
+};
+
+const SOURCE_STYLES: Record<string, string> = {
+  FACEBOOK: "bg-[#EEF4FF] text-[#0E5FCB]",
+  WHATSAPP: "bg-emerald-50 text-emerald-700",
+  WEBSITE: "bg-slate-100 text-slate-700",
+  INSTAGRAM: "bg-fuchsia-50 text-fuchsia-700",
+  MANUAL: "bg-amber-50 text-amber-800",
+};
+
+function SourceBadge({ source }: { source: string }) {
+  const cls = SOURCE_STYLES[source] || "bg-slate-100 text-slate-600";
+  return (
+    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${cls}`}>
+      {source}
+    </span>
+  );
+}
+
+function KpiCard({ label, value, sub, accent }: { label: string; value: string; sub?: string; accent?: string }) {
+  return (
+    <div className="flex-1 min-w-[200px] rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="mt-2 text-2xl font-semibold text-slate-900 tabular-nums" style={{ color: accent }}>
+        {value}
+      </p>
+      {sub ? <p className="mt-1 text-xs text-slate-400">{sub}</p> : null}
+    </div>
+  );
+}
+
+export default function OrderAnalyticsDashboard() {
+  const router = useRouter();
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("accessToken");
+    localStorage.removeItem("user");
+    toast.success("লগআউট সফল হয়েছে!");
+    router.push("/login");
+  }, [router]);
+
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) {
+      toast.error("অনুগ্রহ করে আগে লগইন করুন!");
+      router.push("/login");
+    }
+  }, [router]);
+
+  const [filter, setFilter] = useState<FilterKey>("day");
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [_error, setError] = useState<string | null>(null);
+
+  const [searchTerm, setSearchTerm] = useState<string>("");
+  const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
+
+  const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [formData, setFormData] = useState({
+    productName: "",
+    quantity: 1,
+    totalPrice: "",
+    source: "FACEBOOK",
+    customerName: "",
+    customerPhone: "",
+  });
+
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [rawText, setRawText] = useState("");
+
+  const handleParseText = () => {
+    if (!rawText.trim()) {
+      toast.error("দয়া করে মেসেজ বা টেক্সট পেস্ট করুন!");
+      return;
+    }
+
+    const phoneMatch = rawText.match(/01\d{9}/);
+    const nameMatch = rawText.match(/(?:name|নাম)\s*[:=-]?\s*([a-zA-Z\u0980-\u09FF\s]+)/i);
+
+    let extractedPrice = "";
+    const rawPriceMatch =
+      rawText.match(/(?:дам|price|টাকা|tk|৳)\s*[:=-]?\s*([\d\u09E6-\u09EF]+)/i) ||
+      rawText.match(/([\d\u09E6-\u09EF]+)\s*(?:tk|taka|টাকা)/i);
+
+    if (rawPriceMatch) {
+      const bnDigits = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+      extractedPrice = rawPriceMatch[1].replace(/[\u09E6-\u09EF]/g, (w) =>
+        bnDigits.indexOf(w).toString()
+      );
+    }
+
+    let detectedProduct = "";
+    const productMatch =
+      rawText.match(/(?:product|প্রোডাক্ট|আইটেম)\s*[:=-]?\s*([a-zA-Z\u0980-\u09FF\s]+)/i) ||
+      rawText.match(/(?:একটি|১টি|1ti|one)\s+([a-zA-Z\u0980-\u09FF\s]+?)\s+(?:অর্ডার|নিতে|চাই)/i);
+
+    if (productMatch) {
+      detectedProduct = productMatch[1].trim().split("\n")[0];
+    }
+
+    setFormData((prev) => ({
+      ...prev,
+      customerPhone: phoneMatch ? phoneMatch[0] : prev.customerPhone,
+      customerName: nameMatch ? nameMatch[1].trim().split("\n")[0] : prev.customerName,
+      totalPrice: extractedPrice || prev.totalPrice,
+      productName: detectedProduct || prev.productName,
+    }));
+
+    toast.success("মেসেজ থেকে তথ্য নেওয়া সফল হয়েছে! ✨");
+  };
+
+  const fetchReport = useCallback(async (activeFilter: FilterKey) => {
+    setLoading(true);
+    setError(null);
+    const token = getAuthToken();
+
+    try {
+      const res = await fetch(`${API_BASE}/report?filter=${activeFilter}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      });
+
+      if (res.status === 401) {
+        toast.error("সেশনের মেয়াদ শেষ! আবার লগইন করুন।");
+        handleLogout();
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Server responded with ${res.status}`);
+      const json = await res.json();
+      if (!json.success) throw new Error("Request did not succeed.");
+      setOrders(Array.isArray(json.data) ? json.data : []);
+    } catch (_err: any) {
+      setError("Can't reach the server.");
+      setOrders([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [handleLogout]);
+
+  useEffect(() => {
+    fetchReport(filter);
+  }, [filter, fetchReport]);
+
+  const handleCourierBook = async (orderId: string) => {
+    const token = getAuthToken();
+    const targetOrder = orders.find(o => o.id === orderId);
+
+    if (!targetOrder?.customer?.phone) {
+      toast.error("কাস্টমারের ফোন নাম্বার ছাড়া কুরিয়ারে বুক করা সম্ভব নয়!");
+      return;
+    }
+
+    try {
+      toast.loading("কুরিয়ারে বুকিং পাঠানো হচ্ছে...", { id: "courier-loading" });
+      const response = await fetch(`${API_BASE}/courier/book`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ orderIds: [orderId] }),
+      });
+
+      const resData = await response.json();
+      toast.dismiss("courier-loading");
+
+      if (response.ok && resData.success) {
+        toast.success("অর্ডারটি সফলভাবে Steadfast-এ বুক হয়েছে! 🎉");
+        setOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? { ...o, status: "SHIPPED" as any } : o))
+        );
+        fetchReport(filter);
+      } else {
+        toast.error(`কুরিয়ার বুকিং ব্যর্থ হয়েছে: ${resData.message || "Unknown error"}`);
+      }
+    } catch (error) {
+      toast.dismiss("courier-loading");
+      console.error("Courier error:", error);
+      toast.error("কুরিয়ার সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে!");
+    }
+  };
+
+  const handleStatusChange = async (orderId: string, newStatus: string) => {
+    const token = getAuthToken();
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status: newStatus as any } : o))
+    );
+
+    try {
+      const res = await fetch(`${API_BASE}/${orderId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: newStatus }),
+      });
+
+      if (!res.ok) throw new Error("Failed to update status on server");
+      toast.success("অর্ডারের স্ট্যাটাস আপডেট হয়েছে!");
+    } catch (err: any) {
+      toast.error(`স্ট্যাটাস আপডেট ব্যর্থ হয়েছে: ${err.message}`);
+      fetchReport(filter);
+    }
+  };
+
+  const handleCreateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = getAuthToken();
+
+    if (!formData.productName.trim()) {
+      toast.error("দয়া করে প্রোডাক্টের নাম লিখুন!");
+      return;
+    }
+
+    if (!formData.totalPrice || Number(formData.totalPrice) <= 0) {
+      toast.error("সঠি টোটাল প্রাইস লিখুন!");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(API_BASE, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(formData),
+      });
+
+      if (res.status === 401) {
+        toast.error("সেশনের মেয়াদ শেষ! পুনরায় লগইন করুন।");
+        handleLogout();
+        return;
+      }
+
+      if (!res.ok) throw new Error("Failed to create order");
+      const json = await res.json();
+
+      if (json.success) {
+        setIsModalOpen(false);
+        setRawText("");
+        setFormData({
+          productName: "",
+          quantity: 1,
+          totalPrice: "",
+          source: "FACEBOOK",
+          customerName: "",
+          customerPhone: "",
+        });
+        toast.success("অর্ডারটি সফলভাবে সেভ হয়েছে! 🎉");
+        fetchReport(filter);
+      }
+    } catch (_err) {
+      toast.error("অর্ডার তৈরি করতে সমস্যা হয়েছে!");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    const token = getAuthToken();
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/${editingOrder.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          productName: editingOrder.productName,
+          quantity: editingOrder.quantity,
+          totalPrice: editingOrder.totalPrice,
+          source: editingOrder.source,
+          customerName: editingOrder.customer?.name,
+          customerPhone: editingOrder.customer?.phone,
+        }),
+      });
+
+      if (!res.ok) throw new Error("Failed to update order");
+      const json = await res.json();
+
+      if (json.success) {
+        setEditingOrder(null);
+        toast.success("অর্ডার আপডেট করা হয়েছে!");
+        fetchReport(filter);
+      }
+    } catch (_err) {
+      toast.error("অর্ডার আপডেট করতে সমস্যা হয়েছে!");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteOrder = async (orderId: string) => {
+    if (!confirm("Are you sure you want to delete this order?")) return;
+    const token = getAuthToken();
+
+    try {
+      const res = await fetch(`${API_BASE}/${orderId}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (!res.ok) throw new Error("Failed to delete order");
+
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      toast.success("অর্ডারটি ডিলিট করা হয়েছে!");
+    } catch (_err) {
+      toast.error("অর্ডার ডিলিট করতে সমস্যা হয়েছে!");
+    }
+  };
+
+  const handlePrintInvoice = (order: Order) => {
+    const printWindow = window.open("", "_blank", "width=600,height=700");
+    if (!printWindow) return toast.error("Please allow popups for printing invoice");
+
+    printWindow.document.write(`
+      <html>
+        <head>
+          <title>Invoice #${order.id.slice(0, 8)}</title>
+          <style>
+            body { font-family: sans-serif; padding: 20px; color: #333; }
+            .header { text-align: center; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+            .title { font-size: 24px; font-weight: bold; margin: 0; color: #4F46E5; }
+            .details { margin-top: 20px; font-size: 14px; }
+            .table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+            .table th, .table td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+            .table th { background-color: #f8f8f8; }
+            .total { font-weight: bold; font-size: 16px; text-align: right; margin-top: 20px; }
+            .footer { margin-top: 40px; text-align: center; font-size: 12px; color: #777; }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <h1 class="title">AJ ORDER AI</h1>
+            <p style="margin: 5px 0;">Cash Memo / Customer Invoice</p>
+            <p style="font-size: 12px; color: #666;">Date: ${new Date(order.createdAt).toLocaleDateString()}</p>
+          </div>
+          <div class="details">
+            <p><strong>Invoice ID:</strong> #${order.id.slice(0, 8)}</p>
+            <p><strong>Customer Name:</strong> ${order.customer?.name || "N/A"}</p>
+            <p><strong>Phone:</strong> ${order.customer?.phone || "N/A"}</p>
+            <p><strong>Order Source:</strong> ${order.source}</p>
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Product Description</th>
+                <th style="text-align: right;">Qty</th>
+                <th style="text-align: right;">Total Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>${order.productName}</td>
+                <td style="text-align: right;">${order.quantity}</td>
+                <td style="text-align: right;">৳${order.totalPrice}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="total">Total Amount Payable: ৳${order.totalPrice}</div>
+          <div class="footer"><p>Thank you for shopping with us!</p></div>
+          <script>window.onload = function() { window.print(); window.close(); }</script>
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
+  };
+
+  const filteredOrders = orders.filter((order) => {
+    const matchesSearch =
+      order.productName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      order.customer?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      order.customer?.phone?.includes(searchTerm);
+
+    const matchesStatus =
+      selectedStatus === "ALL" || order.status === selectedStatus;
+
+    return matchesSearch && matchesStatus;
+  });
+
+  const totalOrders = orders.length;
+  const totalRevenue = orders.reduce((sum, o) => sum + (Number(o.totalPrice) || 0), 0);
+  const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+
+  return (
+    <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-8">
+      <Toaster position="top-right" />
+      <div className="mx-auto max-w-6xl">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900">Order Analytics</h1>
+            <p className="text-sm text-slate-500">Live order performance and management dashboard.</p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleLogout}
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-600 hover:bg-rose-100 transition"
+            >
+              Logout 🏃‍♂️
+            </button>
+
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition"
+            >
+              + Create Order
+            </button>
+
+            <div className="inline-flex rounded-xl bg-slate-200/60 p-1">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setFilter(f.key)}
+                  className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-colors ${
+                    filter === f.key
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-wrap gap-4">
+          <KpiCard label="Total Orders" value={totalOrders.toLocaleString()} sub={FILTERS.find((f) => f.key === filter)?.label} />
+          <KpiCard label="Total Revenue" value={formatBDT(totalRevenue)} accent="#0E7C7B" />
+          <KpiCard label="Average Order Value" value={formatBDT(avgOrderValue)} accent="#B7791F" />
+        </div>
+
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1 max-w-sm">
+            <input
+              type="text"
+              placeholder="Search by product, customer, or phone..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none shadow-sm"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Status:</span>
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:border-indigo-500 focus:outline-none shadow-sm"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="PENDING">Pending</option>
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="SHIPPED">Shipped</option>
+              <option value="DELIVERED">Delivered</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-3">Order ID</th>
+                  <th className="px-4 py-3">Product</th>
+                  <th className="px-4 py-3 text-right">Qty</th>
+                  <th className="px-4 py-3 text-right">Total Price</th>
+                  <th className="px-4 py-3">Source</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading && (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-400">Loading orders...</td>
+                  </tr>
+                )}
+
+                {!loading && filteredOrders.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-400">
+                      No orders found matching criteria.
+                    </td>
+                  </tr>
+                )}
+
+                {!loading &&
+                  filteredOrders.map((order) => (
+                    <tr key={order.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
+                      <td className="px-4 py-3 font-mono text-xs text-slate-500">
+                        #{order.id.slice(0, 8)}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-800">{order.productName}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">{order.quantity}</td>
+                      <td className="px-4 py-3 text-right tabular-nums font-medium text-slate-900">
+                        {formatBDT(order.totalPrice)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <SourceBadge source={order.source} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <select
+                          value={order.status}
+                          onChange={(e) => handleStatusChange(order.id, e.target.value)}
+                          className={`rounded-full px-2.5 py-1 text-xs font-medium focus:outline-none cursor-pointer border-0 ${
+                            STATUS_STYLES[order.status] || "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          <option value="PENDING">PENDING</option>
+                          <option value="CONFIRMED">CONFIRMED</option>
+                          <option value="SHIPPED">SHIPPED</option>
+                          <option value="DELIVERED">DELIVERED</option>
+                          <option value="CANCELLED">CANCELLED</option>
+                        </select>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-slate-800">{order.customer?.name || "—"}</div>
+                        <div className="text-xs text-slate-400">{order.customer?.phone || ""}</div>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            title="Book Steadfast"
+                            onClick={() => handleCourierBook(order.id)}
+                            disabled={order.status === "SHIPPED" || order.status === "DELIVERED"}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-emerald-600 transition disabled:opacity-30 disabled:cursor-not-allowed"
+                          >
+                            🚚
+                          </button>
+                          <button
+                            title="Print Invoice"
+                            onClick={() => handlePrintInvoice(order)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition"
+                          >
+                            🧾
+                          </button>
+                          <button
+                            title="Edit Order"
+                            onClick={() => setEditingOrder(order)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 transition"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            title="Delete Order"
+                            onClick={() => handleDeleteOrder(order.id)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-rose-600 transition"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* CREATE ORDER MODAL */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">Create New Order</h3>
+              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
+              <label className="block text-xs font-semibold text-indigo-900 mb-1">
+                ✨ Magic Auto-Fill (Paste Customer Message)
+              </label>
+              <div className="flex gap-2">
+                <textarea
+                  rows={2}
+                  placeholder="Paste message here... e.g. Name: Tanzil, Phone: 01711223344"
+                  value={rawText}
+                  onChange={(e) => setRawText(e.target.value)}
+                  className="w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs text-slate-800 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleParseText}
+                  className="self-end rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+                >
+                  Parse
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateOrder} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Product Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={formData.productName}
+                  onChange={(e) => setFormData({ ...formData, productName: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Quantity *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={formData.quantity}
+                    onChange={(e) => setFormData({ ...formData, quantity: Number(e.target.value) })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Total Price (৳) *</label>
+                  <input
+                    type="number"
+                    required
+                    value={formData.totalPrice}
+                    onChange={(e) => setFormData({ ...formData, totalPrice: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Customer Name</label>
+                  <input
+                    type="text"
+                    value={formData.customerName}
+                    onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    placeholder="017xxxxxxxx"
+                    value={formData.customerPhone}
+                    onChange={(e) => setFormData({ ...formData, customerPhone: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Order Source</label>
+                <select
+                  value={formData.source}
+                  onChange={(e) => setFormData({ ...formData, source: e.target.value as any })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="FACEBOOK">Facebook</option>
+                  <option value="WHATSAPP">WhatsApp</option>
+                  <option value="WEBSITE">Website</option>
+                  <option value="INSTAGRAM">Instagram</option>
+                </select>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-3">
+                <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm text-slate-600">Cancel</button>
+                <button type="submit" disabled={submitting} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+                  {submitting ? "Saving..." : "Save Order"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT ORDER MODAL */}
+      {editingOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">Edit Order Details</h3>
+              <button onClick={() => setEditingOrder(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form onSubmit={handleUpdateOrder} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Product Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingOrder.productName}
+                  onChange={(e) => setEditingOrder({ ...editingOrder, productName: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Quantity *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={editingOrder.quantity}
+                    onChange={(e) => setEditingOrder({ ...editingOrder, quantity: Number(e.target.value) })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Total Price (৳) *</label>
+                  <input
+                    type="number"
+                    required
+                    value={editingOrder.totalPrice}
+                    onChange={(e) => setEditingOrder({ ...editingOrder, totalPrice: Number(e.target.value) })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Customer Name</label>
+                  <input
+                    type="text"
+                    value={editingOrder.customer?.name || ""}
+                    onChange={(e) => setEditingOrder({
+                      ...editingOrder,
+                      customer: { ...(editingOrder.customer || { id: "" }), name: e.target.value }
+                    })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    value={editingOrder.customer?.phone || ""}
+                    onChange={(e) => setEditingOrder({
+                      ...editingOrder,
+                      customer: { ...(editingOrder.customer || { id: "" }), phone: e.target.value }
+                    })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Order Source</label>
+                <select
+                  value={editingOrder.source}
+                  onChange={(e) => setEditingOrder({ ...editingOrder, source: e.target.value as any })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="FACEBOOK">Facebook</option>
+                  <option value="WHATSAPP">WhatsApp</option>
+                  <option value="WEBSITE">Website</option>
+                  <option value="INSTAGRAM">Instagram</option>
+                </select>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-3">
+                <button type="button" onClick={() => setEditingOrder(null)} className="px-4 py-2 text-sm text-slate-600">Cancel</button>
+                <button type="submit" disabled={submitting} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+                  {submitting ? "Updating..." : "Update Order"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

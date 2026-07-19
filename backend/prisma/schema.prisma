@@ -1,0 +1,123 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 🎯 স্ট্যাটাস Enums
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  UNCERTAIN
+  COMPLETED
+}
+
+enum OrderSource {
+  FACEBOOK
+  WHATSAPP
+  WEBSITE
+  INSTAGRAM
+  MANUAL
+}
+
+enum CourierProvider {
+  STEADFAST
+  PATHAO
+  REDX
+}
+
+enum CourierStatus {
+  PENDING
+  BOOKED
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Multi-Tenancy Relations
+  customers     Customer[]
+  orders        Order[]
+  refreshTokens RefreshToken[]
+
+  @@map("users")
+}
+
+model Customer {
+  id        String   @id @default(uuid())
+  shopId    String   // 👈 Multi-tenancy (User/Shop Isolation)
+  name      String?
+  phone     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  shop   User    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  // Fast Searching Indexes & Constraints
+  @@unique([shopId, phone]) // প্রতি শপে ফোন নম্বর ইউনিক থাকবে
+  @@index([shopId])
+  @@index([phone])
+  @@map("customers")
+}
+
+model Order {
+  id          String      @id @default(uuid())
+  shopId      String      // 👈 Multi-tenancy (User/Shop Isolation)
+  customerId  String?
+  userId      String?     // অর্ডার তৈরি করা নির্দিষ্ট ইউজারের ট্র্যাকিং
+  productName String
+  quantity    Int         @default(1)
+  totalPrice  Float
+  status      OrderStatus @default(PENDING)
+  source      OrderSource @default(FACEBOOK)
+  note        String?
+
+  // 🚚 Courier Specific Fields
+  courierProvider CourierProvider?
+  trackingCode    String?          @unique
+  consignmentId   String?
+  courierStatus   CourierStatus    @default(PENDING)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  shop     User      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  // Speed Optimization Indexes
+  @@index([shopId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([shopId, createdAt])
+  @@index([shopId, courierStatus])
+  @@map("orders")
+}
+
+model RefreshToken {
+  id          String   @id @default(uuid())
+  userId      String
+  hashedToken String   @unique
+  revoked     Boolean  @default(false)
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
