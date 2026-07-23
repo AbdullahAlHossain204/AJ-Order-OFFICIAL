@@ -1,9 +1,12 @@
 import { Router } from "express";
-import orderRoutes from "./orderRoutes"; // আমাদের তৈরি করা রাউট
+import orderRoutes from "./orderRoutes";
+import webhookRoutes from "./webhook.routes";
+import settingsRoutes from "./settings.routes";
 
 const router = Router();
 
-// আমাদের নতুন অর্ডার রাউট যুক্ত করা হলো
 router.use("/orders", orderRoutes);
+router.use("/webhooks", webhookRoutes);
+router.use("/settings", settingsRoutes);
 
 export default router;

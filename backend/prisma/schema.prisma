@@ -50,16 +50,17 @@ model User {
   updatedAt DateTime @updatedAt
 
   // Multi-Tenancy Relations
-  customers     Customer[]
-  orders        Order[]
-  refreshTokens RefreshToken[]
+  customers      Customer[]
+  orders         Order[]
+  refreshTokens  RefreshToken[]
+  courierSetting CourierSetting?
 
   @@map("users")
 }
 
 model Customer {
   id        String   @id @default(uuid())
-  shopId    String   // 👈 Multi-tenancy (User/Shop Isolation)
+  shopId    String
   name      String?
   phone     String?
   createdAt DateTime @default(now())
@@ -68,8 +69,7 @@ model Customer {
   shop   User    @relation(fields: [shopId], references: [id], onDelete: Cascade)
   orders Order[]
 
-  // Fast Searching Indexes & Constraints
-  @@unique([shopId, phone]) // প্রতি শপে ফোন নম্বর ইউনিক থাকবে
+  @@unique([shopId, phone])
   @@index([shopId])
   @@index([phone])
   @@map("customers")
@@ -77,15 +77,16 @@ model Customer {
 
 model Order {
   id          String      @id @default(uuid())
-  shopId      String      // 👈 Multi-tenancy (User/Shop Isolation)
+  shopId      String
   customerId  String?
-  userId      String?     // অর্ডার তৈরি করা নির্দিষ্ট ইউজারের ট্র্যাকিং
+  userId      String?
   productName String
   quantity    Int         @default(1)
   totalPrice  Float
   status      OrderStatus @default(PENDING)
   source      OrderSource @default(FACEBOOK)
   note        String?
+  address     String?     // 👈 নতুন: courier recipient address
 
   // 🚚 Courier Specific Fields
   courierProvider CourierProvider?
@@ -99,13 +100,27 @@ model Order {
   shop     User      @relation(fields: [shopId], references: [id], onDelete: Cascade)
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
-  // Speed Optimization Indexes
   @@index([shopId])
   @@index([status])
   @@index([createdAt])
   @@index([shopId, createdAt])
   @@index([shopId, courierStatus])
   @@map("orders")
+}
+
+// 🆕 প্রতিটা shop/user নিজের Steadfast/Pathao API credential রাখবে এখানে
+model CourierSetting {
+  id        String          @id @default(uuid())
+  shopId    String          @unique
+  provider  CourierProvider @default(STEADFAST)
+  apiKey    String
+  secretKey String
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  shop User @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@map("courier_settings")
 }
 
 model RefreshToken {

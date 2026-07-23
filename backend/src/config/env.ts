@@ -3,11 +3,6 @@ import { z } from "zod";
 
 dotenv.config();
 
-/**
- * All environment variables are validated once, at boot time.
- * If any required variable is missing or malformed, the process
- * fails fast with a clear error instead of crashing later at random.
- */
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
@@ -24,6 +19,10 @@ const envSchema = z.object({
   REDIS_URL: z.string().default("redis://localhost:6379"),
 
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+
+  // 🚚 Courier Integration (per-shop API key/secret DB-তে থাকে, এখানে শুধু shared config)
+  STEADFAST_BASE_URL: z.string().default("https://portal.steadfast.com.bd/api/v1"),
+  STEADFAST_WEBHOOK_TOKEN: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

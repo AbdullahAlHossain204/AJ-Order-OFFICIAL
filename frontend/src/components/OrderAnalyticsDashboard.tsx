@@ -19,6 +19,10 @@ export interface Order {
   status: "PENDING" | "CONFIRMED" | "SHIPPED" | "DELIVERED" | "CANCELLED" | "UNCERTAIN" | "COMPLETED";
   source: "FACEBOOK" | "WHATSAPP" | "WEBSITE" | "INSTAGRAM" | "MANUAL";
   note?: string | null;
+  address?: string | null;
+  trackingCode?: string | null;
+  courierProvider?: "STEADFAST" | "PATHAO" | "REDX" | null;
+  courierStatus?: "PENDING" | "BOOKED" | "IN_TRANSIT" | "DELIVERED" | "CANCELLED" | "RETURNED" | null;
   createdAt: string;
   updatedAt: string;
   customer?: Customer;
@@ -33,6 +37,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 ];
 
 const API_BASE = "http://localhost:4000/api/v1/orders";
+const SETTINGS_API_BASE = "http://localhost:4000/api/v1/settings";
 
 const getAuthToken = () => {
   if (typeof window === "undefined") return null;
@@ -52,6 +57,15 @@ const STATUS_STYLES: Record<string, string> = {
   CANCELLED: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
   COMPLETED: "bg-emerald-100 text-emerald-800",
   UNCERTAIN: "bg-gray-100 text-gray-700",
+};
+
+const COURIER_STATUS_STYLES: Record<string, string> = {
+  PENDING: "bg-slate-100 text-slate-500",
+  BOOKED: "bg-sky-50 text-sky-700",
+  IN_TRANSIT: "bg-violet-50 text-violet-700",
+  DELIVERED: "bg-emerald-50 text-emerald-700",
+  CANCELLED: "bg-rose-50 text-rose-700",
+  RETURNED: "bg-orange-50 text-orange-700",
 };
 
 const SOURCE_STYLES: Record<string, string> = {
@@ -119,10 +133,76 @@ export default function OrderAnalyticsDashboard() {
     source: "FACEBOOK",
     customerName: "",
     customerPhone: "",
+    address: "",
   });
 
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [rawText, setRawText] = useState("");
+
+  // 🚚 Courier Settings Modal
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [courierApiKey, setCourierApiKey] = useState("");
+  const [courierSecretKey, setCourierSecretKey] = useState("");
+  const [currentMaskedSecret, setCurrentMaskedSecret] = useState<string | null>(null);
+
+  const fetchCourierSettings = useCallback(async () => {
+    const token = getAuthToken();
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/courier`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success && json.data) {
+        setCurrentMaskedSecret(json.data.secretKey);
+      } else {
+        setCurrentMaskedSecret(null);
+      }
+    } catch {
+      setCurrentMaskedSecret(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCourierSettings();
+  }, [fetchCourierSettings]);
+
+  const handleSaveCourierSettings = async () => {
+    if (!courierApiKey.trim() || !courierSecretKey.trim()) {
+      toast.error("API Key এবং Secret Key দুটোই দিন!");
+      return;
+    }
+    const token = getAuthToken();
+    setSavingSettings(true);
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/courier`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          apiKey: courierApiKey,
+          secretKey: courierSecretKey,
+          provider: "STEADFAST",
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        toast.success("Courier Settings সেভ হয়েছে! ✅");
+        setCourierApiKey("");
+        setCourierSecretKey("");
+        setIsSettingsOpen(false);
+        fetchCourierSettings();
+      } else {
+        toast.error(json.error || "সেভ করতে সমস্যা হয়েছে");
+      }
+    } catch {
+      toast.error("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   const handleParseText = () => {
     if (!rawText.trim()) {
@@ -135,7 +215,7 @@ export default function OrderAnalyticsDashboard() {
 
     let extractedPrice = "";
     const rawPriceMatch =
-      rawText.match(/(?:дам|price|টাকা|tk|৳)\s*[:=-]?\s*([\d\u09E6-\u09EF]+)/i) ||
+      rawText.match(/(?:দাম|price|টাকা|tk|৳)\s*[:=-]?\s*([\d\u09E6-\u09EF]+)/i) ||
       rawText.match(/([\d\u09E6-\u09EF]+)\s*(?:tk|taka|টাকা)/i);
 
     if (rawPriceMatch) {
@@ -154,12 +234,15 @@ export default function OrderAnalyticsDashboard() {
       detectedProduct = productMatch[1].trim().split("\n")[0];
     }
 
+    const addressMatch = rawText.match(/(?:address|ঠিকানা)\s*[:=-]?\s*(.+)/i);
+
     setFormData((prev) => ({
       ...prev,
       customerPhone: phoneMatch ? phoneMatch[0] : prev.customerPhone,
       customerName: nameMatch ? nameMatch[1].trim().split("\n")[0] : prev.customerName,
       totalPrice: extractedPrice || prev.totalPrice,
       productName: detectedProduct || prev.productName,
+      address: addressMatch ? addressMatch[1].trim().split("\n")[0] : prev.address,
     }));
 
     toast.success("মেসেজ থেকে তথ্য নেওয়া সফল হয়েছে! ✨");
@@ -188,9 +271,9 @@ export default function OrderAnalyticsDashboard() {
       const json = await res.json();
       if (!json.success) throw new Error("Request did not succeed.");
       setOrders(Array.isArray(json.data) ? json.data : []);
-    } catch (_err: any) {
-      setError("Can't reach the server.");
-      setOrders([]);
+    } catch (err: any) {
+      setError(err.message || "Failed to load orders");
+      toast.error("অর্ডার লোড করতে সমস্যা হয়েছে!");
     } finally {
       setLoading(false);
     }
@@ -202,10 +285,15 @@ export default function OrderAnalyticsDashboard() {
 
   const handleCourierBook = async (orderId: string) => {
     const token = getAuthToken();
-    const targetOrder = orders.find(o => o.id === orderId);
+    const targetOrder = orders.find((o) => o.id === orderId);
 
     if (!targetOrder?.customer?.phone) {
       toast.error("কাস্টমারের ফোন নাম্বার ছাড়া কুরিয়ারে বুক করা সম্ভব নয়!");
+      return;
+    }
+
+    if (!targetOrder?.address && !targetOrder?.note) {
+      toast.error("অর্ডারে ঠিকানা (address) নেই! Edit করে ঠিকানা যোগ করুন।");
       return;
     }
 
@@ -224,13 +312,15 @@ export default function OrderAnalyticsDashboard() {
       toast.dismiss("courier-loading");
 
       if (response.ok && resData.success) {
+        const bookingResult = resData.data?.[0];
+        if (bookingResult && !bookingResult.success) {
+          toast.error(`বুকিং ব্যর্থ: ${bookingResult.message}`);
+          return;
+        }
         toast.success("অর্ডারটি সফলভাবে Steadfast-এ বুক হয়েছে! 🎉");
-        setOrders((prev) =>
-          prev.map((o) => (o.id === orderId ? { ...o, status: "SHIPPED" as any } : o))
-        );
         fetchReport(filter);
       } else {
-        toast.error(`কুরিয়ার বুকিং ব্যর্থ হয়েছে: ${resData.message || "Unknown error"}`);
+        toast.error(`কুরিয়ার বুকিং ব্যর্থ হয়েছে: ${resData.error || resData.message || "Unknown error"}`);
       }
     } catch (error) {
       toast.dismiss("courier-loading");
@@ -273,7 +363,7 @@ export default function OrderAnalyticsDashboard() {
     }
 
     if (!formData.totalPrice || Number(formData.totalPrice) <= 0) {
-      toast.error("সঠি টোটাল প্রাইস লিখুন!");
+      toast.error("সঠিক টোটাল প্রাইস লিখুন!");
       return;
     }
 
@@ -307,6 +397,7 @@ export default function OrderAnalyticsDashboard() {
           source: "FACEBOOK",
           customerName: "",
           customerPhone: "",
+          address: "",
         });
         toast.success("অর্ডারটি সফলভাবে সেভ হয়েছে! 🎉");
         fetchReport(filter);
@@ -338,6 +429,7 @@ export default function OrderAnalyticsDashboard() {
           source: editingOrder.source,
           customerName: editingOrder.customer?.name,
           customerPhone: editingOrder.customer?.phone,
+          address: editingOrder.address,
         }),
       });
 
@@ -407,6 +499,7 @@ export default function OrderAnalyticsDashboard() {
             <p><strong>Invoice ID:</strong> #${order.id.slice(0, 8)}</p>
             <p><strong>Customer Name:</strong> ${order.customer?.name || "N/A"}</p>
             <p><strong>Phone:</strong> ${order.customer?.phone || "N/A"}</p>
+            <p><strong>Address:</strong> ${order.address || "N/A"}</p>
             <p><strong>Order Source:</strong> ${order.source}</p>
           </div>
           <table class="table">
@@ -469,6 +562,13 @@ export default function OrderAnalyticsDashboard() {
             </button>
 
             <button
+              onClick={() => setIsSettingsOpen(true)}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition"
+            >
+              🚚 Courier Settings
+            </button>
+
+            <button
               onClick={() => setIsModalOpen(true)}
               className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition"
             >
@@ -493,6 +593,13 @@ export default function OrderAnalyticsDashboard() {
             </div>
           </div>
         </div>
+
+        {!currentMaskedSecret && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            ⚠️ কুরিয়ার বুকিং করতে চাইলে প্রথমে <strong>"🚚 Courier Settings"</strong> বাটনে ক্লিক করে
+            আপনার Steadfast API Key/Secret বসান।
+          </div>
+        )}
 
         <div className="mt-6 flex flex-wrap gap-4">
           <KpiCard label="Total Orders" value={totalOrders.toLocaleString()} sub={FILTERS.find((f) => f.key === filter)?.label} />
@@ -540,19 +647,20 @@ export default function OrderAnalyticsDashboard() {
                   <th className="px-4 py-3">Source</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Tracking</th>
                   <th className="px-4 py-3 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {loading && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-slate-400">Loading orders...</td>
+                    <td colSpan={9} className="px-4 py-8 text-center text-slate-400">Loading orders...</td>
                   </tr>
                 )}
 
                 {!loading && filteredOrders.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-400">
+                    <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-400">
                       No orders found matching criteria.
                     </td>
                   </tr>
@@ -591,12 +699,28 @@ export default function OrderAnalyticsDashboard() {
                         <div className="text-slate-800">{order.customer?.name || "—"}</div>
                         <div className="text-xs text-slate-400">{order.customer?.phone || ""}</div>
                       </td>
+                      <td className="px-4 py-3">
+                        {order.trackingCode ? (
+                          <>
+                            <div className="font-mono text-xs text-slate-700">{order.trackingCode}</div>
+                            <span
+                              className={`mt-1 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                COURIER_STATUS_STYLES[order.courierStatus || "PENDING"]
+                              }`}
+                            >
+                              {order.courierStatus || "PENDING"}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xs text-slate-400">Not booked</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-2">
                           <button
                             title="Book Steadfast"
                             onClick={() => handleCourierBook(order.id)}
-                            disabled={order.status === "SHIPPED" || order.status === "DELIVERED"}
+                            disabled={!!order.trackingCode}
                             className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-emerald-600 transition disabled:opacity-30 disabled:cursor-not-allowed"
                           >
                             🚚
@@ -632,6 +756,59 @@ export default function OrderAnalyticsDashboard() {
         </div>
       </div>
 
+      {/* COURIER SETTINGS MODAL */}
+      {isSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">Steadfast Courier Settings</h3>
+              <button onClick={() => setIsSettingsOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            {currentMaskedSecret && (
+              <p className="mt-3 text-xs text-slate-500">
+                বর্তমান Secret Key: <span className="font-mono">{currentMaskedSecret}</span>
+              </p>
+            )}
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">API Key</label>
+                <input
+                  type="text"
+                  value={courierApiKey}
+                  onChange={(e) => setCourierApiKey(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  placeholder="Steadfast API Key"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Secret Key</label>
+                <input
+                  type="password"
+                  value={courierSecretKey}
+                  onChange={(e) => setCourierSecretKey(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  placeholder="Steadfast Secret Key"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => setIsSettingsOpen(false)} className="px-4 py-2 text-sm text-slate-600">Cancel</button>
+              <button
+                type="button"
+                onClick={handleSaveCourierSettings}
+                disabled={savingSettings}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+              >
+                {savingSettings ? "Saving..." : "Save"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* CREATE ORDER MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
@@ -648,7 +825,7 @@ export default function OrderAnalyticsDashboard() {
               <div className="flex gap-2">
                 <textarea
                   rows={2}
-                  placeholder="Paste message here... e.g. Name: Tanzil, Phone: 01711223344"
+                  placeholder="Paste message here... e.g. Name: Tanzil, Phone: 01711223344, Address: Mirpur-10, Dhaka"
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   className="w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs text-slate-800 focus:outline-none"
@@ -719,6 +896,17 @@ export default function OrderAnalyticsDashboard() {
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Delivery Address (কুরিয়ার বুকিং-এর জন্য দরকার)</label>
+                <textarea
+                  rows={2}
+                  value={formData.address}
+                  onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  placeholder="বাসা/রোড/এলাকা/থানা/জেলা"
+                />
               </div>
 
               <div>
@@ -816,6 +1004,17 @@ export default function OrderAnalyticsDashboard() {
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Delivery Address</label>
+                <textarea
+                  rows={2}
+                  value={editingOrder.address || ""}
+                  onChange={(e) => setEditingOrder({ ...editingOrder, address: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  placeholder="বাসা/রোড/এলাকা/থানা/জেলা"
+                />
               </div>
 
               <div>
