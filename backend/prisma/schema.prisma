@@ -49,27 +49,32 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // 🚚 প্রতিটা শপ নিজের Steadfast অ্যাকাউন্ট কানেক্ট করে — এনক্রিপ্ট করে সেভ থাকে
+  steadfastApiKeyEnc    String?
+  steadfastSecretKeyEnc String?
+
   // Multi-Tenancy Relations
-  customers      Customer[]
-  orders         Order[]
-  refreshTokens  RefreshToken[]
-  courierSetting CourierSetting?
+  customers     Customer[]
+  orders        Order[]
+  refreshTokens RefreshToken[]
 
   @@map("users")
 }
 
 model Customer {
   id        String   @id @default(uuid())
-  shopId    String
+  shopId    String   // 👈 Multi-tenancy (User/Shop Isolation)
   name      String?
   phone     String?
+  address   String?  // 🚚 কুরিয়ার বুকিং-এর জন্য আবশ্যক (Steadfast recipient_address)
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
 
   shop   User    @relation(fields: [shopId], references: [id], onDelete: Cascade)
   orders Order[]
 
-  @@unique([shopId, phone])
+  // Fast Searching Indexes & Constraints
+  @@unique([shopId, phone]) // প্রতি শপে ফোন নম্বর ইউনিক থাকবে
   @@index([shopId])
   @@index([phone])
   @@map("customers")
@@ -77,16 +82,15 @@ model Customer {
 
 model Order {
   id          String      @id @default(uuid())
-  shopId      String
+  shopId      String      // 👈 Multi-tenancy (User/Shop Isolation)
   customerId  String?
-  userId      String?
+  userId      String?     // অর্ডার তৈরি করা নির্দিষ্ট ইউজারের ট্র্যাকিং
   productName String
   quantity    Int         @default(1)
   totalPrice  Float
   status      OrderStatus @default(PENDING)
   source      OrderSource @default(FACEBOOK)
   note        String?
-  address     String?     // 👈 নতুন: courier recipient address
 
   // 🚚 Courier Specific Fields
   courierProvider CourierProvider?
@@ -100,27 +104,13 @@ model Order {
   shop     User      @relation(fields: [shopId], references: [id], onDelete: Cascade)
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
+  // Speed Optimization Indexes
   @@index([shopId])
   @@index([status])
   @@index([createdAt])
   @@index([shopId, createdAt])
   @@index([shopId, courierStatus])
   @@map("orders")
-}
-
-// 🆕 প্রতিটা shop/user নিজের Steadfast/Pathao API credential রাখবে এখানে
-model CourierSetting {
-  id        String          @id @default(uuid())
-  shopId    String          @unique
-  provider  CourierProvider @default(STEADFAST)
-  apiKey    String
-  secretKey String
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
-
-  shop User @relation(fields: [shopId], references: [id], onDelete: Cascade)
-
-  @@map("courier_settings")
 }
 
 model RefreshToken {

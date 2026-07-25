@@ -3,6 +3,11 @@ import { z } from "zod";
 
 dotenv.config();
 
+/**
+ * All environment variables are validated once, at boot time.
+ * If any required variable is missing or malformed, the process
+ * fails fast with a clear error instead of crashing later at random.
+ */
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
@@ -18,11 +23,25 @@ const envSchema = z.object({
 
   REDIS_URL: z.string().default("redis://localhost:6379"),
 
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  SMS_PROVIDER: z.enum(["BULKSMSBD", "TWILIO_WHATSAPP", "NONE"]).default("NONE"),
 
-  // 🚚 Courier Integration (per-shop API key/secret DB-তে থাকে, এখানে শুধু shared config)
+  BULKSMSBD_API_KEY: z.string().optional(),
+  BULKSMSBD_SENDER_ID: z.string().optional(),
+
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_WHATSAPP_FROM: z.string().optional(),
+
+  // 🚚 Base URL সবার জন্য একই থাকে (Steadfast-এর পাবলিক API endpoint)।
+  // API Key/Secret Key আর এখানে গ্লোবালভাবে রাখা হচ্ছে না — প্রতিটা শপ নিজের
+  // ড্যাশবোর্ডের "Courier Settings" থেকে নিজের credentials যোগ করবে (এনক্রিপ্ট করে DB-তে সেভ হয়)।
   STEADFAST_BASE_URL: z.string().default("https://portal.steadfast.com.bd/api/v1"),
-  STEADFAST_WEBHOOK_TOKEN: z.string().optional(),
+
+  // 🔐 প্রতিটা শপের নিজস্ব Steadfast credentials ডাটাবেজে এনক্রিপ্ট করে রাখার key
+  // জেনারেট করুন: openssl rand -hex 32
+  ENCRYPTION_KEY: z.string().optional(),
+
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 
 export type Env = z.infer<typeof envSchema>;

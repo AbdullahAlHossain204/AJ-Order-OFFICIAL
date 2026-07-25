@@ -8,6 +8,7 @@ export interface Customer {
   id: string;
   name?: string | null;
   phone?: string | null;
+  address?: string | null;
 }
 
 export interface Order {
@@ -19,10 +20,6 @@ export interface Order {
   status: "PENDING" | "CONFIRMED" | "SHIPPED" | "DELIVERED" | "CANCELLED" | "UNCERTAIN" | "COMPLETED";
   source: "FACEBOOK" | "WHATSAPP" | "WEBSITE" | "INSTAGRAM" | "MANUAL";
   note?: string | null;
-  address?: string | null;
-  trackingCode?: string | null;
-  courierProvider?: "STEADFAST" | "PATHAO" | "REDX" | null;
-  courierStatus?: "PENDING" | "BOOKED" | "IN_TRANSIT" | "DELIVERED" | "CANCELLED" | "RETURNED" | null;
   createdAt: string;
   updatedAt: string;
   customer?: Customer;
@@ -57,15 +54,6 @@ const STATUS_STYLES: Record<string, string> = {
   CANCELLED: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
   COMPLETED: "bg-emerald-100 text-emerald-800",
   UNCERTAIN: "bg-gray-100 text-gray-700",
-};
-
-const COURIER_STATUS_STYLES: Record<string, string> = {
-  PENDING: "bg-slate-100 text-slate-500",
-  BOOKED: "bg-sky-50 text-sky-700",
-  IN_TRANSIT: "bg-violet-50 text-violet-700",
-  DELIVERED: "bg-emerald-50 text-emerald-700",
-  CANCELLED: "bg-rose-50 text-rose-700",
-  RETURNED: "bg-orange-50 text-orange-700",
 };
 
 const SOURCE_STYLES: Record<string, string> = {
@@ -133,47 +121,54 @@ export default function OrderAnalyticsDashboard() {
     source: "FACEBOOK",
     customerName: "",
     customerPhone: "",
-    address: "",
+    customerAddress: "",
   });
 
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [rawText, setRawText] = useState("");
 
-  // 🚚 Courier Settings Modal
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [courierApiKey, setCourierApiKey] = useState("");
-  const [courierSecretKey, setCourierSecretKey] = useState("");
-  const [currentMaskedSecret, setCurrentMaskedSecret] = useState<string | null>(null);
+  // 🚚 Courier Settings (প্রতিটা শপ নিজের Steadfast API Key/Secret Key কানেক্ট করে)
+  const [isCourierSettingsOpen, setIsCourierSettingsOpen] = useState<boolean>(false);
+  const [courierConnected, setCourierConnected] = useState<boolean>(false);
+  const [courierMaskedKey, setCourierMaskedKey] = useState<string | null>(null);
+  const [courierApiKeyInput, setCourierApiKeyInput] = useState("");
+  const [courierSecretKeyInput, setCourierSecretKeyInput] = useState("");
+  const [courierSaving, setCourierSaving] = useState(false);
+  const [courierLoadingStatus, setCourierLoadingStatus] = useState(false);
 
   const fetchCourierSettings = useCallback(async () => {
     const token = getAuthToken();
     try {
+      setCourierLoadingStatus(true);
       const res = await fetch(`${SETTINGS_API_BASE}/courier`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
-      if (json.success && json.data) {
-        setCurrentMaskedSecret(json.data.secretKey);
-      } else {
-        setCurrentMaskedSecret(null);
+      if (json.success) {
+        setCourierConnected(json.data.connected);
+        setCourierMaskedKey(json.data.maskedApiKey);
       }
-    } catch {
-      setCurrentMaskedSecret(null);
+    } catch (_err) {
+      // চুপচাপ ব্যর্থ হবে — settings modal খোলার সময় আবার চেষ্টা হবে
+    } finally {
+      setCourierLoadingStatus(false);
     }
   }, []);
 
-  useEffect(() => {
+  const openCourierSettings = () => {
+    setIsCourierSettingsOpen(true);
     fetchCourierSettings();
-  }, [fetchCourierSettings]);
+  };
 
-  const handleSaveCourierSettings = async () => {
-    if (!courierApiKey.trim() || !courierSecretKey.trim()) {
+  const handleSaveCourierSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!courierApiKeyInput.trim() || !courierSecretKeyInput.trim()) {
       toast.error("API Key এবং Secret Key দুটোই দিন!");
       return;
     }
+
     const token = getAuthToken();
-    setSavingSettings(true);
+    setCourierSaving(true);
     try {
       const res = await fetch(`${SETTINGS_API_BASE}/courier`, {
         method: "PUT",
@@ -182,25 +177,43 @@ export default function OrderAnalyticsDashboard() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          apiKey: courierApiKey,
-          secretKey: courierSecretKey,
-          provider: "STEADFAST",
+          apiKey: courierApiKeyInput.trim(),
+          secretKey: courierSecretKeyInput.trim(),
         }),
       });
       const json = await res.json();
+
       if (json.success) {
-        toast.success("Courier Settings সেভ হয়েছে! ✅");
-        setCourierApiKey("");
-        setCourierSecretKey("");
-        setIsSettingsOpen(false);
+        toast.success("Steadfast অ্যাকাউন্ট কানেক্ট হয়েছে! 🎉");
+        setCourierApiKeyInput("");
+        setCourierSecretKeyInput("");
         fetchCourierSettings();
       } else {
-        toast.error(json.error || "সেভ করতে সমস্যা হয়েছে");
+        toast.error(json.error || "সেভ করতে সমস্যা হয়েছে!");
       }
-    } catch {
-      toast.error("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে");
+    } catch (_err) {
+      toast.error("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে!");
     } finally {
-      setSavingSettings(false);
+      setCourierSaving(false);
+    }
+  };
+
+  const handleDisconnectCourier = async () => {
+    if (!confirm("Steadfast অ্যাকাউন্ট ডিসকানেক্ট করতে চান?")) return;
+    const token = getAuthToken();
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/courier`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) {
+        toast.success("ডিসকানেক্ট করা হয়েছে!");
+        setCourierConnected(false);
+        setCourierMaskedKey(null);
+      }
+    } catch (_err) {
+      toast.error("ডিসকানেক্ট করতে সমস্যা হয়েছে!");
     }
   };
 
@@ -215,7 +228,7 @@ export default function OrderAnalyticsDashboard() {
 
     let extractedPrice = "";
     const rawPriceMatch =
-      rawText.match(/(?:দাম|price|টাকা|tk|৳)\s*[:=-]?\s*([\d\u09E6-\u09EF]+)/i) ||
+      rawText.match(/(?:дам|price|টাকা|tk|৳)\s*[:=-]?\s*([\d\u09E6-\u09EF]+)/i) ||
       rawText.match(/([\d\u09E6-\u09EF]+)\s*(?:tk|taka|টাকা)/i);
 
     if (rawPriceMatch) {
@@ -234,15 +247,12 @@ export default function OrderAnalyticsDashboard() {
       detectedProduct = productMatch[1].trim().split("\n")[0];
     }
 
-    const addressMatch = rawText.match(/(?:address|ঠিকানা)\s*[:=-]?\s*(.+)/i);
-
     setFormData((prev) => ({
       ...prev,
       customerPhone: phoneMatch ? phoneMatch[0] : prev.customerPhone,
       customerName: nameMatch ? nameMatch[1].trim().split("\n")[0] : prev.customerName,
       totalPrice: extractedPrice || prev.totalPrice,
       productName: detectedProduct || prev.productName,
-      address: addressMatch ? addressMatch[1].trim().split("\n")[0] : prev.address,
     }));
 
     toast.success("মেসেজ থেকে তথ্য নেওয়া সফল হয়েছে! ✨");
@@ -271,9 +281,9 @@ export default function OrderAnalyticsDashboard() {
       const json = await res.json();
       if (!json.success) throw new Error("Request did not succeed.");
       setOrders(Array.isArray(json.data) ? json.data : []);
-    } catch (err: any) {
-      setError(err.message || "Failed to load orders");
-      toast.error("অর্ডার লোড করতে সমস্যা হয়েছে!");
+    } catch (_err: any) {
+      setError("Can't reach the server.");
+      setOrders([]);
     } finally {
       setLoading(false);
     }
@@ -285,15 +295,10 @@ export default function OrderAnalyticsDashboard() {
 
   const handleCourierBook = async (orderId: string) => {
     const token = getAuthToken();
-    const targetOrder = orders.find((o) => o.id === orderId);
+    const targetOrder = orders.find(o => o.id === orderId);
 
     if (!targetOrder?.customer?.phone) {
       toast.error("কাস্টমারের ফোন নাম্বার ছাড়া কুরিয়ারে বুক করা সম্ভব নয়!");
-      return;
-    }
-
-    if (!targetOrder?.address && !targetOrder?.note) {
-      toast.error("অর্ডারে ঠিকানা (address) নেই! Edit করে ঠিকানা যোগ করুন।");
       return;
     }
 
@@ -312,15 +317,13 @@ export default function OrderAnalyticsDashboard() {
       toast.dismiss("courier-loading");
 
       if (response.ok && resData.success) {
-        const bookingResult = resData.data?.[0];
-        if (bookingResult && !bookingResult.success) {
-          toast.error(`বুকিং ব্যর্থ: ${bookingResult.message}`);
-          return;
-        }
         toast.success("অর্ডারটি সফলভাবে Steadfast-এ বুক হয়েছে! 🎉");
+        setOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? { ...o, status: "SHIPPED" as any } : o))
+        );
         fetchReport(filter);
       } else {
-        toast.error(`কুরিয়ার বুকিং ব্যর্থ হয়েছে: ${resData.error || resData.message || "Unknown error"}`);
+        toast.error(`কুরিয়ার বুকিং ব্যর্থ হয়েছে: ${resData.message || "Unknown error"}`);
       }
     } catch (error) {
       toast.dismiss("courier-loading");
@@ -363,7 +366,7 @@ export default function OrderAnalyticsDashboard() {
     }
 
     if (!formData.totalPrice || Number(formData.totalPrice) <= 0) {
-      toast.error("সঠিক টোটাল প্রাইস লিখুন!");
+      toast.error("সঠি টোটাল প্রাইস লিখুন!");
       return;
     }
 
@@ -397,7 +400,7 @@ export default function OrderAnalyticsDashboard() {
           source: "FACEBOOK",
           customerName: "",
           customerPhone: "",
-          address: "",
+          customerAddress: "",
         });
         toast.success("অর্ডারটি সফলভাবে সেভ হয়েছে! 🎉");
         fetchReport(filter);
@@ -429,7 +432,7 @@ export default function OrderAnalyticsDashboard() {
           source: editingOrder.source,
           customerName: editingOrder.customer?.name,
           customerPhone: editingOrder.customer?.phone,
-          address: editingOrder.address,
+          customerAddress: editingOrder.customer?.address,
         }),
       });
 
@@ -469,6 +472,31 @@ export default function OrderAnalyticsDashboard() {
     }
   };
 
+  // 📱 বাংলাদেশি ফোন নম্বরকে wa.me-এর জন্য standardize করা (880 দিয়ে শুরু, +/স্পেস/ড্যাশ ছাড়া)
+  const normalizeBdPhone = (phone: string): string => {
+    const digits = phone.replace(/\D/g, "");
+    if (digits.startsWith("880")) return digits;
+    if (digits.startsWith("0")) return `88${digits}`;
+    return `880${digits}`;
+  };
+
+  // 💬 অর্ডারের তথ্য দিয়ে wa.me লিংক বানানো (কোনো টাকা লাগে না, Meta/Twilio-এর সাহায্য ছাড়াই)
+  const buildWhatsAppLink = (order: Order): string | null => {
+    if (!order.customer?.phone) return null;
+
+    const number = normalizeBdPhone(order.customer.phone);
+    const shortId = order.id.slice(0, 8).toUpperCase();
+    const name = order.customer.name ? `${order.customer.name}, ` : "";
+
+    const message =
+      `${name}আপনার অর্ডার #${shortId} কনফার্ম হয়েছে।\n` +
+      `প্রোডাক্ট: ${order.productName}\n` +
+      `মোট: ৳${order.totalPrice}\n\n` +
+      `ধন্যবাদ আমাদের সাথে থাকার জন্য! 🙏`;
+
+    return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
+  };
+
   const handlePrintInvoice = (order: Order) => {
     const printWindow = window.open("", "_blank", "width=600,height=700");
     if (!printWindow) return toast.error("Please allow popups for printing invoice");
@@ -499,7 +527,6 @@ export default function OrderAnalyticsDashboard() {
             <p><strong>Invoice ID:</strong> #${order.id.slice(0, 8)}</p>
             <p><strong>Customer Name:</strong> ${order.customer?.name || "N/A"}</p>
             <p><strong>Phone:</strong> ${order.customer?.phone || "N/A"}</p>
-            <p><strong>Address:</strong> ${order.address || "N/A"}</p>
             <p><strong>Order Source:</strong> ${order.source}</p>
           </div>
           <table class="table">
@@ -562,7 +589,7 @@ export default function OrderAnalyticsDashboard() {
             </button>
 
             <button
-              onClick={() => setIsSettingsOpen(true)}
+              onClick={openCourierSettings}
               className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition"
             >
               🚚 Courier Settings
@@ -593,13 +620,6 @@ export default function OrderAnalyticsDashboard() {
             </div>
           </div>
         </div>
-
-        {!currentMaskedSecret && (
-          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            ⚠️ কুরিয়ার বুকিং করতে চাইলে প্রথমে <strong>"🚚 Courier Settings"</strong> বাটনে ক্লিক করে
-            আপনার Steadfast API Key/Secret বসান।
-          </div>
-        )}
 
         <div className="mt-6 flex flex-wrap gap-4">
           <KpiCard label="Total Orders" value={totalOrders.toLocaleString()} sub={FILTERS.find((f) => f.key === filter)?.label} />
@@ -647,20 +667,19 @@ export default function OrderAnalyticsDashboard() {
                   <th className="px-4 py-3">Source</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Tracking</th>
                   <th className="px-4 py-3 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {loading && (
                   <tr>
-                    <td colSpan={9} className="px-4 py-8 text-center text-slate-400">Loading orders...</td>
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-400">Loading orders...</td>
                   </tr>
                 )}
 
                 {!loading && filteredOrders.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-400">
+                    <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-400">
                       No orders found matching criteria.
                     </td>
                   </tr>
@@ -699,28 +718,12 @@ export default function OrderAnalyticsDashboard() {
                         <div className="text-slate-800">{order.customer?.name || "—"}</div>
                         <div className="text-xs text-slate-400">{order.customer?.phone || ""}</div>
                       </td>
-                      <td className="px-4 py-3">
-                        {order.trackingCode ? (
-                          <>
-                            <div className="font-mono text-xs text-slate-700">{order.trackingCode}</div>
-                            <span
-                              className={`mt-1 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                COURIER_STATUS_STYLES[order.courierStatus || "PENDING"]
-                              }`}
-                            >
-                              {order.courierStatus || "PENDING"}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-xs text-slate-400">Not booked</span>
-                        )}
-                      </td>
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-2">
                           <button
                             title="Book Steadfast"
                             onClick={() => handleCourierBook(order.id)}
-                            disabled={!!order.trackingCode}
+                            disabled={order.status === "SHIPPED" || order.status === "DELIVERED"}
                             className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-emerald-600 transition disabled:opacity-30 disabled:cursor-not-allowed"
                           >
                             🚚
@@ -732,6 +735,22 @@ export default function OrderAnalyticsDashboard() {
                           >
                             🧾
                           </button>
+                          {/* 💬 WhatsApp One-Click Send — সম্পূর্ণ ফ্রি, কোনো API খরচ নেই */}
+                          {buildWhatsAppLink(order) ? (
+                            <a
+                              href={buildWhatsAppLink(order)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Send WhatsApp Message"
+                              className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-emerald-600 transition"
+                            >
+                              💬
+                            </a>
+                          ) : (
+                            <span title="কাস্টমারের ফোন নম্বর নেই" className="rounded p-1 text-slate-300 cursor-not-allowed">
+                              💬
+                            </span>
+                          )}
                           <button
                             title="Edit Order"
                             onClick={() => setEditingOrder(order)}
@@ -756,59 +775,6 @@ export default function OrderAnalyticsDashboard() {
         </div>
       </div>
 
-      {/* COURIER SETTINGS MODAL */}
-      {isSettingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-lg font-semibold text-slate-900">Steadfast Courier Settings</h3>
-              <button onClick={() => setIsSettingsOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
-            </div>
-
-            {currentMaskedSecret && (
-              <p className="mt-3 text-xs text-slate-500">
-                বর্তমান Secret Key: <span className="font-mono">{currentMaskedSecret}</span>
-              </p>
-            )}
-
-            <div className="mt-4 space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">API Key</label>
-                <input
-                  type="text"
-                  value={courierApiKey}
-                  onChange={(e) => setCourierApiKey(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                  placeholder="Steadfast API Key"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Secret Key</label>
-                <input
-                  type="password"
-                  value={courierSecretKey}
-                  onChange={(e) => setCourierSecretKey(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                  placeholder="Steadfast Secret Key"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-3">
-              <button type="button" onClick={() => setIsSettingsOpen(false)} className="px-4 py-2 text-sm text-slate-600">Cancel</button>
-              <button
-                type="button"
-                onClick={handleSaveCourierSettings}
-                disabled={savingSettings}
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-              >
-                {savingSettings ? "Saving..." : "Save"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* CREATE ORDER MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
@@ -825,7 +791,7 @@ export default function OrderAnalyticsDashboard() {
               <div className="flex gap-2">
                 <textarea
                   rows={2}
-                  placeholder="Paste message here... e.g. Name: Tanzil, Phone: 01711223344, Address: Mirpur-10, Dhaka"
+                  placeholder="Paste message here... e.g. Name: Tanzil, Phone: 01711223344"
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   className="w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs text-slate-800 focus:outline-none"
@@ -899,14 +865,15 @@ export default function OrderAnalyticsDashboard() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Delivery Address (কুরিয়ার বুকিং-এর জন্য দরকার)</label>
-                <textarea
-                  rows={2}
-                  value={formData.address}
-                  onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                <label className="block text-xs font-medium text-slate-600 mb-1">Delivery Address</label>
+                <input
+                  type="text"
+                  placeholder="বাসা/রোড, এলাকা, থানা, জেলা"
+                  value={formData.customerAddress}
+                  onChange={(e) => setFormData({ ...formData, customerAddress: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                  placeholder="বাসা/রোড/এলাকা/থানা/জেলা"
                 />
+                <p className="mt-1 text-[11px] text-slate-400">🚚 কুরিয়ারে বুক করতে হলে ঠিকানা আবশ্যক</p>
               </div>
 
               <div>
@@ -1008,13 +975,17 @@ export default function OrderAnalyticsDashboard() {
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">Delivery Address</label>
-                <textarea
-                  rows={2}
-                  value={editingOrder.address || ""}
-                  onChange={(e) => setEditingOrder({ ...editingOrder, address: e.target.value })}
+                <input
+                  type="text"
+                  placeholder="বাসা/রোড, এলাকা, থানা, জেলা"
+                  value={editingOrder.customer?.address || ""}
+                  onChange={(e) => setEditingOrder({
+                    ...editingOrder,
+                    customer: { ...(editingOrder.customer || { id: "" }), address: e.target.value }
+                  })}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                  placeholder="বাসা/রোড/এলাকা/থানা/জেলা"
                 />
+                <p className="mt-1 text-[11px] text-slate-400">🚚 কুরিয়ারে বুক করতে হলে ঠিকানা আবশ্যক</p>
               </div>
 
               <div>
@@ -1035,6 +1006,80 @@ export default function OrderAnalyticsDashboard() {
                 <button type="button" onClick={() => setEditingOrder(null)} className="px-4 py-2 text-sm text-slate-600">Cancel</button>
                 <button type="submit" disabled={submitting} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
                   {submitting ? "Updating..." : "Update Order"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 🚚 COURIER SETTINGS MODAL — প্রতিটা শপ নিজের Steadfast অ্যাকাউন্ট কানেক্ট করে */}
+      {isCourierSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">🚚 Courier Settings (Steadfast)</h3>
+              <button onClick={() => setIsCourierSettingsOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <p className="mt-3 text-xs text-slate-500">
+              এখানে আপনার নিজের Steadfast অ্যাকাউন্টের API Key ও Secret Key যোগ করুন।
+              এই তথ্য এনক্রিপ্ট করে সেভ থাকে এবং শুধু আপনার অর্ডার বুকিংয়েই ব্যবহার হয় —
+              অন্য কোনো শপের সাথে শেয়ার হয় না।
+            </p>
+
+            {courierLoadingStatus ? (
+              <p className="mt-4 text-sm text-slate-400">লোড হচ্ছে...</p>
+            ) : courierConnected ? (
+              <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                <p className="text-sm font-medium text-emerald-800">✅ কানেক্টেড</p>
+                <p className="text-xs text-emerald-700 mt-1">API Key: {courierMaskedKey}</p>
+                <button
+                  onClick={handleDisconnectCourier}
+                  className="mt-3 text-xs font-medium text-rose-600 hover:text-rose-700"
+                >
+                  ডিসকানেক্ট করুন
+                </button>
+              </div>
+            ) : (
+              <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3">
+                <p className="text-xs text-amber-800">⚠️ এখনো কোনো Steadfast অ্যাকাউন্ট কানেক্ট করা নেই।</p>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveCourierSettings} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Steadfast API Key</label>
+                <input
+                  type="text"
+                  value={courierApiKeyInput}
+                  onChange={(e) => setCourierApiKeyInput(e.target.value)}
+                  placeholder="আপনার Steadfast ড্যাশবোর্ড থেকে পাওয়া API Key"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Steadfast Secret Key</label>
+                <input
+                  type="password"
+                  value={courierSecretKeyInput}
+                  onChange={(e) => setCourierSecretKeyInput(e.target.value)}
+                  placeholder="আপনার Steadfast ড্যাশবোর্ড থেকে পাওয়া Secret Key"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="mt-5 flex justify-end gap-3 border-t border-slate-100 pt-3">
+                <button type="button" onClick={() => setIsCourierSettingsOpen(false)} className="px-4 py-2 text-sm text-slate-600">
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={courierSaving}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+                >
+                  {courierSaving ? "Saving..." : "Save & Connect"}
                 </button>
               </div>
             </form>

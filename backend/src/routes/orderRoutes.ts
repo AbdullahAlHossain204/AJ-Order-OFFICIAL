@@ -1,13 +1,17 @@
 import { Router, Request, Response } from "express";
 import { getTenantPrisma, prisma } from "../lib/prisma";
 import { authenticate } from "../middlewares/auth.middleware";
-import { bookOrderWithSteadfast, bookOrderWithPathao } from "../services/courier.service";
-
+import { taskQueue } from "../queues/task.queue";
+import { createSteadfastOrder } from "../services/courier.service";
+import { decrypt } from "../lib/crypto";
 const router = Router();
 
+// =======================================================================
+// 🔐 PROTECTED ROUTES (এই রাউটের নিচের সব এপিআই-তে Auth বাধ্যতামূলক)
+// =======================================================================
 router.use(authenticate);
 
-// 1. GET ALL ORDERS / REPORT
+// 1. GET ALL ORDERS / REPORT (Logged-in User / Tenant Wise Filtered)
 router.get("/report", async (req: Request, res: Response) => {
   try {
     const userId = req.user?.id || req.user?.userId || req.user?.sub;
@@ -30,23 +34,11 @@ router.get("/report", async (req: Request, res: Response) => {
   }
 });
 
-// 2. CREATE ORDER
+// 2. CREATE ORDER (Robust & Safe Multi-Tenant Order Creation)
 router.post("/", async (req: Request, res: Response) => {
   try {
     const userId = req.user?.id || req.user?.userId || req.user?.sub;
-    const {
-      productName,
-      name,
-      quantity,
-      qty,
-      totalPrice,
-      price,
-      source,
-      customerName,
-      customerPhone,
-      note,
-      address, // 👈 নতুন
-    } = req.body;
+    const { productName, name, quantity, qty, totalPrice, price, source, customerName, customerPhone, customerAddress, note } = req.body;
 
     if (!userId) {
       return res.status(401).json({ success: false, error: "Unauthorized: Missing User Token" });
@@ -57,6 +49,7 @@ router.post("/", async (req: Request, res: Response) => {
 
     const tenantDb = getTenantPrisma(userId);
 
+    // 🎯 Customer Safe Handling
     let customerId: string | null = null;
     if (customerPhone) {
       let customer = await (tenantDb.customer as any).findFirst({
@@ -68,20 +61,27 @@ router.post("/", async (req: Request, res: Response) => {
           data: {
             name: customerName || "Unknown Customer",
             phone: customerPhone,
+            address: customerAddress || null,
             shopId: userId,
           },
+        });
+      } else if (customerAddress && !customer.address) {
+        // ঠিকানা আগে সেভ করা না থাকলে এবার আপডেট করে দেওয়া হলো
+        customer = await (tenantDb.customer as any).update({
+          where: { id: customer.id },
+          data: { address: customerAddress },
         });
       }
       customerId = customer.id;
     }
 
+    // 🎯 Creating Order
     const orderData: any = {
       productName: finalProductName,
       quantity: Number(quantity || qty || 1),
       totalPrice: Number(finalTotalPrice),
       source: source || "MANUAL",
       note: note || null,
-      address: address || null, // 👈 নতুন
       userId,
       shopId: userId,
     };
@@ -95,6 +95,28 @@ router.post("/", async (req: Request, res: Response) => {
       include: { customer: true },
     });
 
+    // 📱 অর্ডার কনফার্ম হওয়ার সাথে সাথে SMS/WhatsApp পাঠানোর জব কিউতে যোগ করা হলো।
+    // এটা background queue-তে চলে (BullMQ), তাই SMS পাঠাতে দেরি হলেও
+    // অর্ডার তৈরির API response আটকে থাকবে না বা fail করবে না।
+    if (newOrder.customer?.phone) {
+      try {
+        await taskQueue.add("SEND_SMS", {
+          type: "SEND_SMS",
+          data: {
+            phone: newOrder.customer.phone,
+            orderId: newOrder.id,
+            productName: newOrder.productName,
+            totalPrice: newOrder.totalPrice,
+            customerName: newOrder.customer.name,
+          },
+        });
+      } catch (queueErr) {
+        // SMS জব কিউ করতে ব্যর্থ হলেও (যেমন Redis ডাউন থাকলে) অর্ডার তৈরি
+        // ব্যর্থ হওয়া উচিত না, তাই এখানে শুধু লগ করা হচ্ছে
+        console.error("⚠️ Failed to queue SMS job:", queueErr);
+      }
+    }
+
     return res.status(201).json({ success: true, data: newOrder });
   } catch (err: any) {
     console.error("❌❌ [DATABASE/ORDER CRASH DETAILS] ❌❌", err);
@@ -102,22 +124,103 @@ router.post("/", async (req: Request, res: Response) => {
   }
 });
 
-// 3. UPDATE ORDER
+// 4. 🚚 COURIER BOOKING (Steadfast) — একসাথে একটা বা একাধিক অর্ডার বুক করা যায়
+router.post("/courier/book", async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id || req.user?.userId || req.user?.sub;
+    const { orderIds } = req.body as { orderIds: string[] };
+
+    if (!userId) {
+      return res.status(401).json({ success: false, error: "Unauthorized: Missing User Token" });
+    }
+
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      return res.status(400).json({ success: false, error: "orderIds আবশ্যক (একটা অ্যারে হিসেবে পাঠাতে হবে)" });
+    }
+
+    // 🔑 প্রতিটা শপ নিজের Steadfast অ্যাকাউন্ট দিয়েই বুক করবে — কোনো shared/global key ব্যবহার করা হয় না
+    const shopUser = await prisma.user.findUnique({ where: { id: userId } });
+    if (!shopUser?.steadfastApiKeyEnc || !shopUser?.steadfastSecretKeyEnc) {
+      return res.status(400).json({
+        success: false,
+        error: "আপনার Steadfast অ্যাকাউন্ট এখনো কানেক্ট করা হয়নি। 'Courier Settings' থেকে নিজের API Key ও Secret Key যোগ করুন।",
+      });
+    }
+
+    const credentials = {
+      apiKey: decrypt(shopUser.steadfastApiKeyEnc),
+      secretKey: decrypt(shopUser.steadfastSecretKeyEnc),
+    };
+
+    const tenantDb = getTenantPrisma(userId);
+    const results: Array<{ orderId: string; success: boolean; trackingCode?: string; error?: string }> = [];
+
+    for (const orderId of orderIds) {
+      const order = await (tenantDb.order as any).findFirst({
+        where: { id: orderId },
+        include: { customer: true },
+      });
+
+      if (!order) {
+        results.push({ orderId, success: false, error: "অর্ডার পাওয়া যায়নি" });
+        continue;
+      }
+
+      if (!order.customer?.phone) {
+        results.push({ orderId, success: false, error: "কাস্টমারের ফোন নম্বর নেই" });
+        continue;
+      }
+
+      if (!order.customer?.address) {
+        results.push({
+          orderId,
+          success: false,
+          error: "কাস্টমারের ঠিকানা নেই — অর্ডার এডিট করে ঠিকানা যোগ করুন, তারপর আবার বুক করুন",
+        });
+        continue;
+      }
+
+      try {
+        const consignment = await createSteadfastOrder(credentials, {
+          invoice: order.id.slice(0, 12),
+          recipientName: order.customer.name || "Customer",
+          recipientPhone: order.customer.phone,
+          recipientAddress: order.customer.address,
+          codAmount: order.totalPrice,
+          note: order.note ?? undefined,
+        });
+
+        await (tenantDb.order as any).updateMany({
+          where: { id: orderId },
+          data: {
+            courierProvider: "STEADFAST",
+            consignmentId: String(consignment.consignment_id),
+            trackingCode: consignment.tracking_code,
+            courierStatus: "BOOKED",
+            status: "SHIPPED",
+          },
+        });
+
+        results.push({ orderId, success: true, trackingCode: consignment.tracking_code });
+      } catch (courierErr: any) {
+        results.push({ orderId, success: false, error: courierErr.message || "কুরিয়ার বুকিং ব্যর্থ হয়েছে" });
+      }
+    }
+
+    const anySuccess = results.some((r) => r.success);
+    return res.status(anySuccess ? 200 : 400).json({ success: anySuccess, data: results });
+  } catch (err: any) {
+    console.error("❌ Courier Booking Error:", err);
+    return res.status(500).json({ success: false, error: err.message || "Failed to book courier" });
+  }
+});
+
+// 5. UPDATE ORDER (Ensuring User/Tenant Owns The Order)
 router.patch("/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const userId = req.user?.id || req.user?.userId || req.user?.sub;
-    const {
-      productName,
-      quantity,
-      totalPrice,
-      status,
-      source,
-      customerName,
-      customerPhone,
-      note,
-      address, // 👈 নতুন
-    } = req.body;
+    const { productName, quantity, totalPrice, status, source, customerName, customerPhone, customerAddress, note } = req.body;
 
     if (!userId) {
       return res.status(401).json({ success: false, error: "Unauthorized: Missing User Token" });
@@ -144,7 +247,16 @@ router.patch("/:id", async (req: Request, res: Response) => {
           data: {
             name: customerName || "Unknown Customer",
             phone: customerPhone,
+            address: customerAddress || null,
             shopId: userId,
+          },
+        });
+      } else if (customerName || customerAddress) {
+        customer = await (tenantDb.customer as any).update({
+          where: { id: customer.id },
+          data: {
+            ...(customerName && { name: customerName }),
+            ...(customerAddress && { address: customerAddress }),
           },
         });
       }
@@ -160,7 +272,6 @@ router.patch("/:id", async (req: Request, res: Response) => {
         ...(status && { status }),
         ...(source && { source }),
         ...(note && { note }),
-        ...(address && { address }), // 👈 নতুন
         ...(customerId && { customerId }),
       },
     });
@@ -177,7 +288,7 @@ router.patch("/:id", async (req: Request, res: Response) => {
   }
 });
 
-// 4. DELETE ORDER
+// 4. DELETE ORDER (Ensuring User/Tenant Owns The Order)
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -202,97 +313,6 @@ router.delete("/:id", async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error("❌ Delete Order Error Details:", err);
     return res.status(500).json({ success: false, error: err.message || "Failed to delete order" });
-  }
-});
-
-// 5. BULK COURIER BOOKING (Steadfast / Pathao) — প্রতিটা shop-এর নিজের API key/secret ব্যবহার করে
-router.post("/courier/book", async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id || req.user?.userId || req.user?.sub;
-    const { orderIds, provider } = req.body as {
-      orderIds: string[];
-      provider?: "STEADFAST" | "PATHAO";
-    };
-
-    if (!userId) {
-      return res.status(401).json({ success: false, error: "Unauthorized: Missing User Token" });
-    }
-    if (!Array.isArray(orderIds) || orderIds.length === 0) {
-      return res.status(400).json({ success: false, error: "orderIds must be a non-empty array" });
-    }
-
-    const setting = await prisma.courierSetting.findUnique({ where: { shopId: userId } });
-    if (!setting) {
-      return res.status(400).json({
-        success: false,
-        error: "প্রথমে Settings পেজে গিয়ে আপনার Steadfast API Key/Secret বসান",
-      });
-    }
-
-    const tenantDb = getTenantPrisma(userId);
-    const selectedProvider = provider || setting.provider || "STEADFAST";
-    const credentials = { apiKey: setting.apiKey, secretKey: setting.secretKey };
-
-    const orders = await (tenantDb.order as any).findMany({
-      where: { id: { in: orderIds } },
-      include: { customer: true },
-    });
-
-    const results: any[] = [];
-
-    for (const order of orders) {
-      if (order.trackingCode) {
-        results.push({ orderId: order.id, success: false, message: "Already booked" });
-        continue;
-      }
-
-      const phone = order.customer?.phone;
-      const recipientAddress = order.address || order.note;
-
-      if (!phone || !recipientAddress) {
-        results.push({ orderId: order.id, success: false, message: "Missing recipient phone or address" });
-        continue;
-      }
-
-      const bookingInput = {
-        invoice: order.id,
-        recipientName: order.customer?.name || "Customer",
-        recipientPhone: phone,
-        recipientAddress,
-        codAmount: order.totalPrice,
-        note: order.note || undefined,
-      };
-
-      const result =
-        selectedProvider === "PATHAO"
-          ? await bookOrderWithPathao(credentials, bookingInput)
-          : await bookOrderWithSteadfast(credentials, bookingInput);
-
-      if (result.success) {
-        await (tenantDb.order as any).updateMany({
-          where: { id: order.id },
-          data: {
-            courierProvider: selectedProvider,
-            trackingCode: result.trackingCode,
-            consignmentId: result.consignmentId,
-            courierStatus: "BOOKED",
-          },
-        });
-      }
-
-      results.push({ orderId: order.id, ...result });
-    }
-
-    const bookedCount = results.filter((r) => r.success).length;
-
-    return res.json({
-      success: true,
-      message: `${bookedCount}/${orders.length} orders booked successfully`,
-      data: results,
-    });
-  } catch (err: any) {
-    console.error("❌ Bulk Courier Booking Error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Bulk courier booking failed" });
   }
 });
 
