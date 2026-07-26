@@ -124,6 +124,54 @@ router.post("/", async (req: Request, res: Response) => {
   }
 });
 
+// 3. 📜 CUSTOMER ORDER HISTORY — একজন কাস্টমারের সব পুরনো অর্ডার, মোট খরচ, শেষ অর্ডারের তারিখ
+router.get("/customer/:customerId/history", async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id || req.user?.userId || req.user?.sub;
+    const { customerId } = req.params;
+
+    if (!userId) {
+      return res.status(401).json({ success: false, error: "Unauthorized: Missing User Token" });
+    }
+
+    const tenantDb = getTenantPrisma(userId);
+
+    // 👇 tenantDb.customer.findFirst নিজে থেকেই shopId দিয়ে ফিল্টার করে,
+    // তাই অন্য কোনো শপের কাস্টমারের ডাটা দেখা যাবে না
+    const customer = await (tenantDb.customer as any).findFirst({
+      where: { id: customerId },
+    });
+
+    if (!customer) {
+      return res.status(404).json({ success: false, error: "কাস্টমার পাওয়া যায়নি" });
+    }
+
+    const orders = await (tenantDb.order as any).findMany({
+      where: { customerId },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const totalSpent = orders.reduce((sum: number, o: any) => sum + (Number(o.totalPrice) || 0), 0);
+    const lastOrderDate = orders.length > 0 ? orders[0].createdAt : null;
+
+    return res.json({
+      success: true,
+      data: {
+        customer,
+        orders,
+        stats: {
+          totalOrders: orders.length,
+          totalSpent,
+          lastOrderDate,
+        },
+      },
+    });
+  } catch (err: any) {
+    console.error("❌ Fetch Customer History Error:", err);
+    return res.status(500).json({ success: false, error: err.message || "Failed to fetch customer history" });
+  }
+});
+
 // 4. 🚚 COURIER BOOKING (Steadfast) — একসাথে একটা বা একাধিক অর্ডার বুক করা যায়
 router.post("/courier/book", async (req: Request, res: Response) => {
   try {

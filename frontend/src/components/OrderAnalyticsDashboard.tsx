@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import toast, { Toaster } from "react-hot-toast";
 
@@ -214,6 +214,42 @@ export default function OrderAnalyticsDashboard() {
       }
     } catch (_err) {
       toast.error("ডিসকানেক্ট করতে সমস্যা হয়েছে!");
+    }
+  };
+
+  // 📜 Customer Order History (কাস্টমারে ক্লিক করলে তার সব পুরনো অর্ডার দেখা)
+  interface CustomerHistoryData {
+    customer: Customer & { createdAt?: string };
+    orders: Order[];
+    stats: { totalOrders: number; totalSpent: number; lastOrderDate: string | null };
+  }
+  const [isCustomerHistoryOpen, setIsCustomerHistoryOpen] = useState<boolean>(false);
+  const [customerHistoryLoading, setCustomerHistoryLoading] = useState<boolean>(false);
+  const [customerHistoryData, setCustomerHistoryData] = useState<CustomerHistoryData | null>(null);
+  const [customerHistoryError, setCustomerHistoryError] = useState<string | null>(null);
+
+  const openCustomerHistory = async (customerId: string) => {
+    setIsCustomerHistoryOpen(true);
+    setCustomerHistoryLoading(true);
+    setCustomerHistoryError(null);
+    setCustomerHistoryData(null);
+
+    const token = getAuthToken();
+    try {
+      const res = await fetch(`${API_BASE}/customer/${customerId}/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+
+      if (json.success) {
+        setCustomerHistoryData(json.data);
+      } else {
+        setCustomerHistoryError(json.error || "কাস্টমার হিস্ট্রি লোড করতে সমস্যা হয়েছে");
+      }
+    } catch (_err) {
+      setCustomerHistoryError("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে");
+    } finally {
+      setCustomerHistoryLoading(false);
     }
   };
 
@@ -554,6 +590,28 @@ export default function OrderAnalyticsDashboard() {
     printWindow.document.close();
   };
 
+  // 🏆 Customer Loyalty/Repeat Score — বর্তমানে লোড হওয়া সব অর্ডার থেকেই হিসেব করা হয়
+  // (আলাদা কোনো API কল লাগে না, existing orders ডাটা থেকেই বের করা যায়)
+  const customerOrderCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    orders.forEach((o) => {
+      if (o.customer?.id) {
+        counts[o.customer.id] = (counts[o.customer.id] || 0) + 1;
+      }
+    });
+    return counts;
+  }, [orders]);
+
+  const getLoyaltyBadge = (orderCount: number): { label: string; className: string } | null => {
+    if (orderCount >= 5) {
+      return { label: "👑 VIP", className: "bg-amber-100 text-amber-700 border border-amber-200" };
+    }
+    if (orderCount >= 2) {
+      return { label: "⭐ Regular", className: "bg-indigo-100 text-indigo-700 border border-indigo-200" };
+    }
+    return null; // প্রথমবার অর্ডার করা কাস্টমারের জন্য কোনো ব্যাজ দেখানো হয় না
+  };
+
   const filteredOrders = orders.filter((order) => {
     const matchesSearch =
       order.productName.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -625,6 +683,12 @@ export default function OrderAnalyticsDashboard() {
           <KpiCard label="Total Orders" value={totalOrders.toLocaleString()} sub={FILTERS.find((f) => f.key === filter)?.label} />
           <KpiCard label="Total Revenue" value={formatBDT(totalRevenue)} accent="#0E7C7B" />
           <KpiCard label="Average Order Value" value={formatBDT(avgOrderValue)} accent="#B7791F" />
+          <KpiCard
+            label="VIP Customers"
+            value={Object.values(customerOrderCounts).filter((c) => c >= 5).length.toLocaleString()}
+            sub="৫+ বার অর্ডার করেছেন"
+            accent="#B45309"
+          />
         </div>
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -715,8 +779,31 @@ export default function OrderAnalyticsDashboard() {
                         </select>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-slate-800">{order.customer?.name || "—"}</div>
-                        <div className="text-xs text-slate-400">{order.customer?.phone || ""}</div>
+                        {order.customer?.id ? (
+                          <button
+                            onClick={() => openCustomerHistory(order.customer!.id)}
+                            className="text-left hover:underline decoration-indigo-400 underline-offset-2"
+                            title="অর্ডার হিস্ট্রি দেখুন"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-slate-800 hover:text-indigo-600 font-medium">{order.customer?.name || "—"}</span>
+                              {(() => {
+                                const badge = getLoyaltyBadge(customerOrderCounts[order.customer!.id] || 0);
+                                return badge ? (
+                                  <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${badge.className}`}>
+                                    {badge.label}
+                                  </span>
+                                ) : null;
+                              })()}
+                            </div>
+                            <div className="text-xs text-slate-400">{order.customer?.phone || ""}</div>
+                          </button>
+                        ) : (
+                          <div>
+                            <div className="text-slate-800">—</div>
+                            <div className="text-xs text-slate-400"></div>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-2">
@@ -1083,6 +1170,110 @@ export default function OrderAnalyticsDashboard() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 📜 CUSTOMER ORDER HISTORY MODAL */}
+      {isCustomerHistoryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">📜 Customer Order History</h3>
+              <button onClick={() => setIsCustomerHistoryOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            {customerHistoryLoading && (
+              <p className="mt-6 text-center text-sm text-slate-400">লোড হচ্ছে...</p>
+            )}
+
+            {customerHistoryError && !customerHistoryLoading && (
+              <p className="mt-6 text-center text-sm text-rose-600">{customerHistoryError}</p>
+            )}
+
+            {customerHistoryData && !customerHistoryLoading && (
+              <>
+                {/* কাস্টমার ইনফো */}
+                <div className="mt-4">
+                  <div className="flex items-center gap-2">
+                    <p className="text-base font-semibold text-slate-900">{customerHistoryData.customer.name || "Unknown Customer"}</p>
+                    {(() => {
+                      const badge = getLoyaltyBadge(customerHistoryData.stats.totalOrders);
+                      return badge ? (
+                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                      ) : null;
+                    })()}
+                  </div>
+                  <p className="text-sm text-slate-500">{customerHistoryData.customer.phone}</p>
+                  {customerHistoryData.customer.address && (
+                    <p className="text-xs text-slate-400 mt-1">📍 {customerHistoryData.customer.address}</p>
+                  )}
+                  <p className="mt-2 text-xs text-indigo-600 bg-indigo-50 inline-block px-2.5 py-1 rounded-lg">
+                    💡 এই কাস্টমার এখন পর্যন্ত মোট {customerHistoryData.stats.totalOrders} বার অর্ডার করেছে
+                  </p>
+                </div>
+
+                {/* সামারি স্ট্যাটস */}
+                <div className="mt-4 grid grid-cols-3 gap-3">
+                  <div className="rounded-xl bg-indigo-50 p-3 text-center">
+                    <p className="text-xs text-indigo-500 font-medium">মোট অর্ডার</p>
+                    <p className="text-lg font-bold text-indigo-700">{customerHistoryData.stats.totalOrders}</p>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50 p-3 text-center">
+                    <p className="text-xs text-emerald-600 font-medium">মোট খরচ</p>
+                    <p className="text-lg font-bold text-emerald-700">৳{customerHistoryData.stats.totalSpent.toLocaleString()}</p>
+                  </div>
+                  <div className="rounded-xl bg-amber-50 p-3 text-center">
+                    <p className="text-xs text-amber-600 font-medium">শেষ অর্ডার</p>
+                    <p className="text-sm font-semibold text-amber-700">
+                      {customerHistoryData.stats.lastOrderDate
+                        ? new Date(customerHistoryData.stats.lastOrderDate).toLocaleDateString("bn-BD")
+                        : "—"}
+                    </p>
+                  </div>
+                </div>
+
+                {/* পুরনো অর্ডারের লিস্ট */}
+                <div className="mt-5">
+                  <p className="text-xs font-semibold text-slate-500 uppercase mb-2">সব অর্ডার</p>
+                  {customerHistoryData.orders.length === 0 ? (
+                    <p className="text-sm text-slate-400">এই কাস্টমারের কোনো অর্ডার নেই।</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-100">
+                      {customerHistoryData.orders.map((o) => (
+                        <div key={o.id} className="flex items-center justify-between px-3 py-2.5">
+                          <div>
+                            <p className="text-sm font-medium text-slate-800">{o.productName}</p>
+                            <p className="text-xs text-slate-400">
+                              {new Date(o.createdAt).toLocaleDateString("bn-BD")} · Qty {o.quantity}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-sm font-semibold text-slate-800">৳{o.totalPrice}</p>
+                            <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                              o.status === "DELIVERED" ? "bg-emerald-100 text-emerald-700" :
+                              o.status === "SHIPPED" ? "bg-blue-100 text-blue-700" :
+                              o.status === "CANCELLED" ? "bg-rose-100 text-rose-700" :
+                              "bg-slate-100 text-slate-600"
+                            }`}>
+                              {o.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 flex justify-end border-t border-slate-100 pt-3">
+                  <button onClick={() => setIsCustomerHistoryOpen(false)} className="px-4 py-2 text-sm text-slate-600">
+                    বন্ধ করুন
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
