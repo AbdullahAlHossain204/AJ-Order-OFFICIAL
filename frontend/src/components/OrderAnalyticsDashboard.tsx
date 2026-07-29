@@ -3,6 +3,17 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import toast, { Toaster } from "react-hot-toast";
+import {
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts";
 
 export interface Customer {
   id: string;
@@ -624,9 +635,92 @@ export default function OrderAnalyticsDashboard() {
     return matchesSearch && matchesStatus;
   });
 
-  const totalOrders = orders.length;
-  const totalRevenue = orders.reduce((sum, o) => sum + (Number(o.totalPrice) || 0), 0);
+  // 🐛 আগে filter (Today/This Week/This Month) বাটন শুধু লেবেল বদলাতো, আসলে
+  // কোনো ডাটা ফিল্টার করতো না। এখন সেটা ঠিক করে সত্যিকারের date-range filtering করা হলো।
+  const periodFilteredOrders = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    return orders.filter((o) => {
+      const created = new Date(o.createdAt);
+      if (filter === "day") return created >= startOfToday;
+      if (filter === "week") return created >= startOfWeek;
+      if (filter === "month") return created >= startOfMonth;
+      return true;
+    });
+  }, [orders, filter]);
+
+  const totalOrders = periodFilteredOrders.length;
+  const totalRevenue = periodFilteredOrders.reduce((sum, o) => sum + (Number(o.totalPrice) || 0), 0);
   const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+
+  // 📊 Revenue Chart — filter (day/week/month) অনুযায়ী গ্রুপ করা হয় (daily/weekly/monthly বাকেট)
+  const revenueChartData = useMemo(() => {
+    const buckets: Record<string, { label: string; date: Date; revenue: number }> = {};
+
+    orders.forEach((o) => {
+      const d = new Date(o.createdAt);
+      let bucketDate: Date;
+      let label: string;
+
+      if (filter === "day") {
+        bucketDate = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        label = bucketDate.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+      } else if (filter === "week") {
+        bucketDate = new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
+        label = `${bucketDate.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}`;
+      } else {
+        bucketDate = new Date(d.getFullYear(), d.getMonth(), 1);
+        label = bucketDate.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
+      }
+
+      const key = bucketDate.toISOString();
+      if (!buckets[key]) buckets[key] = { label, date: bucketDate, revenue: 0 };
+      buckets[key].revenue += Number(o.totalPrice) || 0;
+    });
+
+    return Object.values(buckets)
+      .sort((a, b) => a.date.getTime() - b.date.getTime())
+      .slice(-14) // সাম্প্রতিক সর্বোচ্চ ১৪টা বাকেট
+      .map((b) => ({ label: b.label, revenue: b.revenue }));
+  }, [orders, filter]);
+
+  // 🏆 Top Selling Products — বাতিল হওয়া অর্ডার বাদ দিয়ে revenue অনুযায়ী সাজানো
+  const topProducts = useMemo(() => {
+    const map: Record<string, { name: string; qty: number; revenue: number }> = {};
+    orders.forEach((o) => {
+      if (o.status === "CANCELLED") return;
+      const key = o.productName || "Unknown";
+      if (!map[key]) map[key] = { name: key, qty: 0, revenue: 0 };
+      map[key].qty += Number(o.quantity) || 0;
+      map[key].revenue += Number(o.totalPrice) || 0;
+    });
+    return Object.values(map)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+  }, [orders]);
+
+  // ⏰ Peak Order Time — দিনের কোন ঘণ্টায় সবচেয়ে বেশি অর্ডার আসে
+  const peakHourInfo = useMemo(() => {
+    const hourCounts = new Array(24).fill(0);
+    orders.forEach((o) => {
+      const hour = new Date(o.createdAt).getHours();
+      hourCounts[hour] += 1;
+    });
+    const data = hourCounts.map((count, hour) => ({ hour: `${hour.toString().padStart(2, "0")}:00`, count }));
+    const peak = data.reduce((max, cur) => (cur.count > max.count ? cur : max), data[0]);
+    return { data, peakHourLabel: peak && peak.count > 0 ? peak.hour : "—" };
+  }, [orders]);
+
+  // ❌ Cancellation Rate
+  const cancellationRate = useMemo(() => {
+    if (orders.length === 0) return 0;
+    const cancelled = orders.filter((o) => o.status === "CANCELLED").length;
+    return (cancelled / orders.length) * 100;
+  }, [orders]);
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-8">
@@ -689,6 +783,102 @@ export default function OrderAnalyticsDashboard() {
             sub="৫+ বার অর্ডার করেছেন"
             accent="#B45309"
           />
+        </div>
+
+        {/* 📈 ANALYTICS SECTION */}
+        <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Revenue Trend Chart — filter (Today/Week/Month) অনুযায়ী granularity বদলায় */}
+          <div className="lg:col-span-2 rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
+            <h3 className="text-sm font-semibold text-slate-700 mb-3">
+              📈 Revenue Trend ({FILTERS.find((f) => f.key === filter)?.label} view)
+            </h3>
+            <div className="h-64 w-full">
+              {revenueChartData.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-sm text-slate-400">
+                  এখনো পর্যাপ্ত ডাটা নেই
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={revenueChartData}>
+                    <defs>
+                      <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.8} />
+                        <stop offset="95%" stopColor="#4F46E5" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
+                    <XAxis dataKey="label" stroke="#94A3B8" fontSize={11} />
+                    <YAxis stroke="#94A3B8" fontSize={11} />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: "#fff", borderRadius: "8px", border: "1px solid #e5e7eb" }}
+                      formatter={(value: any) => [`৳${value}`, "Revenue"]}
+                    />
+                    <Area type="monotone" dataKey="revenue" stroke="#4F46E5" strokeWidth={2.5} fillOpacity={1} fill="url(#colorRevenue)" />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </div>
+
+          {/* Top Selling Products */}
+          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
+            <h3 className="text-sm font-semibold text-slate-700 mb-3">🏆 Top Selling Products</h3>
+            {topProducts.length === 0 ? (
+              <p className="text-sm text-slate-400">এখনো কোনো ডাটা নেই</p>
+            ) : (
+              <div className="space-y-3">
+                {topProducts.map((p, i) => (
+                  <div key={p.name} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-semibold text-slate-400 w-4">{i + 1}</span>
+                      <span className="text-sm text-slate-700 truncate">{p.name}</span>
+                    </div>
+                    <div className="text-right shrink-0 pl-2">
+                      <p className="text-sm font-semibold text-slate-800">৳{p.revenue.toLocaleString()}</p>
+                      <p className="text-[11px] text-slate-400">{p.qty} বিক্রি</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Peak Order Time */}
+          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
+            <h3 className="text-sm font-semibold text-slate-700 mb-1">⏰ Peak Order Time</h3>
+            <p className="text-xs text-slate-400 mb-3">
+              সবচেয়ে বেশি অর্ডার আসে: <span className="font-semibold text-indigo-600">{peakHourInfo.peakHourLabel}</span>-এর আশেপাশে
+            </p>
+            <div className="h-40 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={peakHourInfo.data}>
+                  <XAxis dataKey="hour" stroke="#94A3B8" fontSize={9} interval={2} />
+                  <YAxis stroke="#94A3B8" fontSize={10} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: "#fff", borderRadius: "8px", border: "1px solid #e5e7eb" }}
+                    formatter={(value: any) => [value, "অর্ডার"]}
+                  />
+                  <Bar dataKey="count" fill="#0E7C7B" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Cancellation Rate */}
+          <div className="lg:col-span-2 rounded-2xl bg-white p-5 shadow-sm border border-slate-100 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-700">❌ Cancellation Rate</h3>
+              <p className="text-xs text-slate-400 mt-1">মোট অর্ডারের মধ্যে যেগুলো ক্যান্সেল হয়েছে তার হার</p>
+            </div>
+            <div className="text-right">
+              <p className={`text-2xl font-bold ${cancellationRate > 15 ? "text-rose-600" : "text-emerald-600"}`}>
+                {cancellationRate.toFixed(1)}%
+              </p>
+              <p className="text-[11px] text-slate-400">
+                {orders.filter((o) => o.status === "CANCELLED").length} / {orders.length} অর্ডার
+              </p>
+            </div>
+          </div>
         </div>
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
