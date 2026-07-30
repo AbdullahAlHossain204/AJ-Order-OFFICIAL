@@ -41,6 +41,12 @@ enum CourierStatus {
   RETURNED
 }
 
+// 💬 Facebook Messenger / WhatsApp — কোন প্ল্যাটফর্ম থেকে ইনকামিং মেসেজ আসছে
+enum SocialPlatform {
+  FACEBOOK
+  WHATSAPP
+}
+
 model User {
   id        String   @id @default(uuid())
   email     String   @unique
@@ -54,11 +60,32 @@ model User {
   steadfastSecretKeyEnc String?
 
   // Multi-Tenancy Relations
-  customers     Customer[]
-  orders        Order[]
-  refreshTokens RefreshToken[]
+  customers         Customer[]
+  orders            Order[]
+  refreshTokens     RefreshToken[]
+  socialConnections SocialConnection[]
 
   @@map("users")
+}
+
+// 💬 প্রতিটা শপ তার নিজের Facebook Page / WhatsApp Business নাম্বার এখানে কানেক্ট করে রাখে।
+// Webhook দিয়ে মেসেজ এলে pageId/phoneNumberId মিলিয়ে বোঝা যায় সেটা কোন শপের (multi-tenant routing)।
+model SocialConnection {
+  id             String         @id @default(uuid())
+  shopId         String         // 👈 Multi-tenancy (User/Shop Isolation)
+  platform       SocialPlatform
+  externalId     String         // FACEBOOK হলে Page ID, WHATSAPP হলে Phone Number ID
+  accessTokenEnc String         // Page Access Token / WhatsApp Access Token — এনক্রিপ্ট করে সেভ থাকে
+  label          String?        // ইউজারের সুবিধার্থে নাম (যেমন Page-এর নাম)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  shop User @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  // একই Page/Number দুইবার কানেক্ট করা যাবে না, আর ইনকামিং webhook থেকে দ্রুত lookup-এর জন্য index
+  @@unique([platform, externalId])
+  @@index([shopId])
+  @@map("social_connections")
 }
 
 model Customer {

@@ -42,6 +42,11 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z.string().optional(),
 
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+
+  // 💬 Facebook Messenger / WhatsApp Webhook (Meta Developer App লেভেলে একবারই সেট করা হয়,
+  // প্রতিটা শপের নিজস্ব Page/Number "Settings" পেজ থেকে আলাদাভাবে কানেক্ট করে)
+  META_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
+  META_APP_SECRET: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
