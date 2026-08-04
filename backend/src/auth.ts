@@ -2,10 +2,13 @@ import { Router, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { PrismaClient } from "@prisma/client";
+import { env } from "./config/env";
 
 const router = Router();
 const prisma = new PrismaClient();
-const JWT_SECRET = process.env.JWT_SECRET || "supersecretkey";
+// 🛠️ আগে এখানে আলাদা `process.env.JWT_SECRET || "supersecretkey"` ব্যবহার হতো, যেটা
+// auth.middleware.ts-এর verify করার সিক্রেটের সাথে মিলত না ("invalid signature" এরর দিতো)।
+// এখন সারা অ্যাপে একটাই সিক্রেট ব্যবহার হচ্ছে: env.JWT_ACCESS_SECRET (.env থেকে আসে)।
 
 // 📌 Signup Route
 router.post("/register", async (req: Request, res: Response) => {
@@ -64,7 +67,7 @@ router.post("/login", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: "Invalid email or password" });
     }
 
-    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
+    const token = jwt.sign({ userId: user.id, email: user.email }, env.JWT_ACCESS_SECRET, {
       expiresIn: "7d",
     });
 
