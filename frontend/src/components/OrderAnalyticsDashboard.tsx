@@ -46,6 +46,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 
 const API_BASE = "http://localhost:4000/api/v1/orders";
 const SETTINGS_API_BASE = "http://localhost:4000/api/v1/settings";
+const CUSTOMERS_API_BASE = "http://localhost:4000/api/v1/customers";
 
 const getAuthToken = () => {
   if (typeof window === "undefined") return null;
@@ -228,6 +229,137 @@ export default function OrderAnalyticsDashboard() {
     }
   };
 
+  // 💬 Social Settings (Facebook Messenger + WhatsApp — /settings/social API অনুযায়ী)
+  interface SocialStatus { connected: boolean; pageId?: string; phoneNumberId?: string; label?: string | null }
+  const [isSocialSettingsOpen, setIsSocialSettingsOpen] = useState<boolean>(false);
+  const [socialLoadingStatus, setSocialLoadingStatus] = useState(false);
+  const [facebookStatus, setFacebookStatus] = useState<SocialStatus>({ connected: false });
+  const [whatsappStatus, setWhatsappStatus] = useState<SocialStatus>({ connected: false });
+
+  const [fbPageIdInput, setFbPageIdInput] = useState("");
+  const [fbTokenInput, setFbTokenInput] = useState("");
+  const [fbLabelInput, setFbLabelInput] = useState("");
+  const [fbSaving, setFbSaving] = useState(false);
+
+  const [waPhoneIdInput, setWaPhoneIdInput] = useState("");
+  const [waTokenInput, setWaTokenInput] = useState("");
+  const [waLabelInput, setWaLabelInput] = useState("");
+  const [waSaving, setWaSaving] = useState(false);
+
+  const fetchSocialSettings = useCallback(async () => {
+    const token = getAuthToken();
+    try {
+      setSocialLoadingStatus(true);
+      const res = await fetch(`${SETTINGS_API_BASE}/social`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) {
+        setFacebookStatus(json.data.facebook);
+        setWhatsappStatus(json.data.whatsapp);
+      }
+    } catch (_err) {
+      // চুপচাপ ব্যর্থ হবে — modal খোলার সময় আবার চেষ্টা হবে
+    } finally {
+      setSocialLoadingStatus(false);
+    }
+  }, []);
+
+  const openSocialSettings = () => {
+    setIsSocialSettingsOpen(true);
+    fetchSocialSettings();
+  };
+
+  const handleSaveFacebook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fbPageIdInput.trim() || !fbTokenInput.trim()) {
+      toast.error("Page ID এবং Page Access Token দুটোই দিন!");
+      return;
+    }
+    const token = getAuthToken();
+    setFbSaving(true);
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/social/facebook`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pageId: fbPageIdInput.trim(),
+          pageAccessToken: fbTokenInput.trim(),
+          label: fbLabelInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        toast.success("Facebook Page কানেক্ট হয়েছে! 🎉");
+        setFbPageIdInput("");
+        setFbTokenInput("");
+        setFbLabelInput("");
+        fetchSocialSettings();
+      } else {
+        toast.error(json.error || "সেভ করতে সমস্যা হয়েছে!");
+      }
+    } catch (_err) {
+      toast.error("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে!");
+    } finally {
+      setFbSaving(false);
+    }
+  };
+
+  const handleSaveWhatsapp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!waPhoneIdInput.trim() || !waTokenInput.trim()) {
+      toast.error("Phone Number ID এবং Access Token দুটোই দিন!");
+      return;
+    }
+    const token = getAuthToken();
+    setWaSaving(true);
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/social/whatsapp`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phoneNumberId: waPhoneIdInput.trim(),
+          accessToken: waTokenInput.trim(),
+          label: waLabelInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        toast.success("WhatsApp নাম্বার কানেক্ট হয়েছে! 🎉");
+        setWaPhoneIdInput("");
+        setWaTokenInput("");
+        setWaLabelInput("");
+        fetchSocialSettings();
+      } else {
+        toast.error(json.error || "সেভ করতে সমস্যা হয়েছে!");
+      }
+    } catch (_err) {
+      toast.error("সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে!");
+    } finally {
+      setWaSaving(false);
+    }
+  };
+
+  const handleDisconnectSocial = async (platform: "facebook" | "whatsapp") => {
+    const label = platform === "facebook" ? "Facebook Page" : "WhatsApp নাম্বার";
+    if (!confirm(`${label} ডিসকানেক্ট করতে চান?`)) return;
+    const token = getAuthToken();
+    try {
+      const res = await fetch(`${SETTINGS_API_BASE}/social/${platform}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) {
+        toast.success("ডিসকানেক্ট করা হয়েছে!");
+        if (platform === "facebook") setFacebookStatus({ connected: false });
+        else setWhatsappStatus({ connected: false });
+      }
+    } catch (_err) {
+      toast.error("ডিসকানেক্ট করতে সমস্যা হয়েছে!");
+    }
+  };
+
   // 📜 Customer Order History (কাস্টমারে ক্লিক করলে তার সব পুরনো অর্ডার দেখা)
   interface CustomerHistoryData {
     customer: Customer & { createdAt?: string };
@@ -247,13 +379,24 @@ export default function OrderAnalyticsDashboard() {
 
     const token = getAuthToken();
     try {
-      const res = await fetch(`${API_BASE}/customer/${customerId}/history`, {
+      // 🐛 আগে এটা /orders/customer/:id/history কল করতো, যেটা এখন আর নেই —
+      // customerRoutes.ts-এ নতুন GET /customers/:id ব্যবহার করা হচ্ছে (ফ্ল্যাট রেসপন্স শেপ)
+      const res = await fetch(`${CUSTOMERS_API_BASE}/${customerId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
 
       if (json.success) {
-        setCustomerHistoryData(json.data);
+        const d = json.data;
+        setCustomerHistoryData({
+          customer: { id: d.id, name: d.name, phone: d.phone, address: d.address },
+          orders: d.orders || [],
+          stats: {
+            totalOrders: d.totalOrders,
+            totalSpent: d.totalSpent,
+            lastOrderDate: d.lastOrderDate,
+          },
+        });
       } else {
         setCustomerHistoryError(json.error || "কাস্টমার হিস্ট্রি লোড করতে সমস্যা হয়েছে");
       }
@@ -745,6 +888,13 @@ export default function OrderAnalyticsDashboard() {
               className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition"
             >
               🚚 Courier Settings
+            </button>
+
+            <button
+              onClick={openSocialSettings}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition"
+            >
+              💬 Messenger & WhatsApp
             </button>
 
             <button
@@ -1464,6 +1614,144 @@ export default function OrderAnalyticsDashboard() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 💬 SOCIAL SETTINGS MODAL — Facebook Messenger + WhatsApp দুটোই একসাথে */}
+      {isSocialSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-semibold text-slate-900">💬 Messenger & WhatsApp</h3>
+              <button onClick={() => setIsSocialSettingsOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <p className="mt-3 text-xs text-slate-500">
+              কানেক্ট করলে কাস্টমার Messenger বা WhatsApp-এ মেসেজ দিলে স্বয়ংক্রিয়ভাবে
+              অর্ডার তৈরি হয়ে যাবে — কোনো কপি-পেস্ট লাগবে না।
+            </p>
+
+            <div className="mt-3 rounded-xl bg-slate-50 border border-slate-200 p-3">
+              <p className="text-[11px] font-semibold text-slate-500 uppercase mb-1">Webhook Setup (একবারই করতে হবে)</p>
+              <p className="text-[11px] text-slate-500">Facebook Callback URL:</p>
+              <code className="block text-[11px] bg-white rounded px-2 py-1 mt-0.5 break-all">http://YOUR_DOMAIN/api/v1/webhooks/facebook</code>
+              <p className="text-[11px] text-slate-500 mt-1.5">WhatsApp Callback URL:</p>
+              <code className="block text-[11px] bg-white rounded px-2 py-1 mt-0.5 break-all">http://YOUR_DOMAIN/api/v1/webhooks/whatsapp</code>
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                Meta App Dashboard-এর Webhooks সেকশনে এই URL গুলো আর আপনাদের নিজেদের META_WEBHOOK_VERIFY_TOKEN বসিয়ে সাবস্ক্রাইব করুন।
+              </p>
+            </div>
+
+            {/* ---------------- FACEBOOK ---------------- */}
+            <div className="mt-5 border-t border-slate-100 pt-4">
+              <h4 className="text-sm font-semibold text-slate-800">📘 Facebook Messenger</h4>
+
+              {socialLoadingStatus ? (
+                <p className="mt-2 text-sm text-slate-400">লোড হচ্ছে...</p>
+              ) : facebookStatus.connected ? (
+                <div className="mt-2 rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                  <p className="text-sm font-medium text-emerald-800">✅ কানেক্টেড</p>
+                  <p className="text-xs text-emerald-700 mt-1">Page ID: {facebookStatus.pageId}</p>
+                  {facebookStatus.label && <p className="text-xs text-emerald-700">নাম: {facebookStatus.label}</p>}
+                  <button
+                    onClick={() => handleDisconnectSocial("facebook")}
+                    className="mt-2 text-xs font-medium text-rose-600 hover:text-rose-700"
+                  >
+                    ডিসকানেক্ট করুন
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveFacebook} className="mt-2 space-y-2">
+                  <input
+                    type="text"
+                    value={fbPageIdInput}
+                    onChange={(e) => setFbPageIdInput(e.target.value)}
+                    placeholder="Facebook Page ID"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={fbTokenInput}
+                    onChange={(e) => setFbTokenInput(e.target.value)}
+                    placeholder="Page Access Token"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={fbLabelInput}
+                    onChange={(e) => setFbLabelInput(e.target.value)}
+                    placeholder="ঐচ্ছিক নাম (যেমন: Page-এর নাম)"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={fbSaving}
+                    className="w-full rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+                  >
+                    {fbSaving ? "Saving..." : "Connect Facebook Page"}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* ---------------- WHATSAPP ---------------- */}
+            <div className="mt-5 border-t border-slate-100 pt-4">
+              <h4 className="text-sm font-semibold text-slate-800">🟢 WhatsApp Business</h4>
+
+              {socialLoadingStatus ? (
+                <p className="mt-2 text-sm text-slate-400">লোড হচ্ছে...</p>
+              ) : whatsappStatus.connected ? (
+                <div className="mt-2 rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                  <p className="text-sm font-medium text-emerald-800">✅ কানেক্টেড</p>
+                  <p className="text-xs text-emerald-700 mt-1">Phone Number ID: {whatsappStatus.phoneNumberId}</p>
+                  {whatsappStatus.label && <p className="text-xs text-emerald-700">নাম: {whatsappStatus.label}</p>}
+                  <button
+                    onClick={() => handleDisconnectSocial("whatsapp")}
+                    className="mt-2 text-xs font-medium text-rose-600 hover:text-rose-700"
+                  >
+                    ডিসকানেক্ট করুন
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveWhatsapp} className="mt-2 space-y-2">
+                  <input
+                    type="text"
+                    value={waPhoneIdInput}
+                    onChange={(e) => setWaPhoneIdInput(e.target.value)}
+                    placeholder="WhatsApp Phone Number ID"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={waTokenInput}
+                    onChange={(e) => setWaTokenInput(e.target.value)}
+                    placeholder="WhatsApp Access Token"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={waLabelInput}
+                    onChange={(e) => setWaLabelInput(e.target.value)}
+                    placeholder="ঐচ্ছিক নাম"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={waSaving}
+                    className="w-full rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+                  >
+                    {waSaving ? "Saving..." : "Connect WhatsApp"}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end border-t border-slate-100 pt-3">
+              <button onClick={() => setIsSocialSettingsOpen(false)} className="px-4 py-2 text-sm text-slate-600">
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

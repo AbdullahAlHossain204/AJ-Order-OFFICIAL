@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { ZodError } from "zod";
-import { Prisma } from "@prisma/client";
+import { PrismaClientKnownRequestError } from "@prisma/client/runtime/library";
 import { AppError } from "../utils/AppError";
 import { env } from "../config/env";
 import { logger } from "../config/logger";
@@ -39,7 +39,7 @@ export function errorHandler(
   }
 
   // 3. Prisma known request errors (e.g. unique constraint violation)
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+  if (err instanceof PrismaClientKnownRequestError) {
     logger.warn({ err }, "Prisma known request error");
 
     if (err.code === "P2002") {

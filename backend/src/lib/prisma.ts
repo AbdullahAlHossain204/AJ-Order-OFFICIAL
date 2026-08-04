@@ -7,55 +7,55 @@ export const getTenantPrisma = (shopId: string) => {
   return prisma.$extends({
     query: {
       customer: {
-        async findMany({ args, query }) {
+        async findMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async findFirst({ args, query }) {
+        async findFirst({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async count({ args, query }) {
+        async count({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async create({ args, query }) {
+        async create({ args, query }: { args: any; query: any }) {
           // UncheckedInput allows directly passing shopId without full relation object
           args.data = { shopId, ...args.data } as typeof args.data;
           return query(args);
         },
-        async updateMany({ args, query }) {
+        async updateMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async deleteMany({ args, query }) {
+        async deleteMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         }
       },
       order: {
-        async findMany({ args, query }) {
+        async findMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async findFirst({ args, query }) {
+        async findFirst({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async count({ args, query }) {
+        async count({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async create({ args, query }) {
+        async create({ args, query }: { args: any; query: any }) {
           // UncheckedInput allows directly passing shopId without full relation object
           args.data = { shopId, ...args.data } as typeof args.data;
           return query(args);
         },
-        async updateMany({ args, query }) {
+        async updateMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         },
-        async deleteMany({ args, query }) {
+        async deleteMany({ args, query }: { args: any; query: any }) {
           args.where = { ...args.where, shopId };
           return query(args);
         }
